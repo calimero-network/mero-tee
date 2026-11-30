@@ -1808,7 +1808,7 @@ and job-node=true is set: the manager is creating a replica and a job node at on
 from its cluster, and merod's default (dev) would name another. Set cluster on the instance."
   [[ "$JOB_CLUSTER" =~ ^${CLUSTER_RE}$ ]] \
     || fatal "instance metadata 'cluster' is not a valid value for merod --cluster"
-  for key in public-url rp-id origins ops-token-sha256 registry-url apps-domain peer-profiles peer-min-release replicas; do
+  for key in public-url rp-id origins ops-token-sha256 registry-url apps-domain peer-profiles peer-min-release replicas outbound-hosts; do
     [[ -z "$(get_meta "$key")" ]] || stray+=("$key")
   done
   [[ -z "${stray[*]-}" ]] || log "WARN: job-node ignores replica-only metadata: ${stray[*]}"
@@ -1828,6 +1828,24 @@ from its cluster, and merod's default (dev) would name another. Set cluster on t
 URL_RE='https?://[A-Za-z0-9._~:@%+-]+(/[A-Za-z0-9._~:@%+/-]*)?'
 CLUSTER_RE='[A-Za-z0-9._-]{1,64}'
 HOST_RE='[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?'
+MEROD_SETTINGS_FILE="/run/calimero/merod-settings.toml"
+
+# Every boot: `outbound-hosts` (`*` or comma-separated hosts) becomes merod's
+# [outbound] table, which merod reads at start from the file MEROD_SETTINGS names.
+outbound_settings() {
+  local hosts
+  hosts="$(get_meta outbound-hosts | tr -d '\r\n')"
+  if [[ -z "$hosts" ]]; then
+    log "OUTBOUND off"
+    return 0
+  fi
+  [[ "$hosts" =~ ^([*]|${HOST_RE}(,${HOST_RE})*)$ ]] || fatal "instance metadata \
+'outbound-hosts' must be * or comma-separated host names; refusing to start merod with it"
+  printf '[outbound]\nenabled = true\nhosts = ["%s"]\n' "${hosts//,/\", \"}" >"$MEROD_SETTINGS_FILE"
+  printf 'MEROD_SETTINGS="%s"\n' "$MEROD_SETTINGS_FILE" >> /etc/calimero/merod.env
+  chmod 0644 /etc/calimero/merod.env
+  log "OUTBOUND (hosts=$hosts)"
+}
 
 mkdir -p "$CALIMERO_HOME"
 chmod 0700 "$CALIMERO_HOME"
@@ -1839,6 +1857,9 @@ fi
 merod_is_1_0 || fatal "the baked merod is not merod 1.0 (its 'init' has no \
 --kms-identity/--node-id), and this image configures merod 1.0 only. Rebuild \
 the image with merodVersion at a core 1.0 release."
+
+# A job node refuses --settings, so it never gets the [outbound] table.
+[[ "$JOB_NODE" == true ]] || outbound_settings
 
 if [[ "$JOB_NODE" == true ]]; then
   job_node_settings
