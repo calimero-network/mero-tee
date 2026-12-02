@@ -1808,7 +1808,7 @@ and job-node=true is set: the manager is creating a replica and a job node at on
 from its cluster, and merod's default (dev) would name another. Set cluster on the instance."
   [[ "$JOB_CLUSTER" =~ ^${CLUSTER_RE}$ ]] \
     || fatal "instance metadata 'cluster' is not a valid value for merod --cluster"
-  for key in public-url rp-id origins ops-token-sha256 registry-url apps-domain peer-profiles peer-min-release replicas outbound-hosts; do
+  for key in public-url rp-id origins ops-token-sha256 registry-url apps-domain peer-profiles peer-min-release replicas outbound-hosts outbound-secrets; do
     [[ -z "$(get_meta "$key")" ]] || stray+=("$key")
   done
   [[ -z "${stray[*]-}" ]] || log "WARN: job-node ignores replica-only metadata: ${stray[*]}"
@@ -1829,14 +1829,17 @@ URL_RE='https?://[A-Za-z0-9._~:@%+-]+(/[A-Za-z0-9._~:@%+/-]*)?'
 CLUSTER_RE='[A-Za-z0-9._-]{1,64}'
 HOST_RE='[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?'
 MEROD_SETTINGS_FILE="/run/calimero/merod-settings.toml"
+MEROD_SECRETS_FILE="/run/calimero/merod-secrets.env" # root only; merod reads it at start
 
 # Every boot: `outbound-hosts` (`*` or comma-separated hosts) becomes merod's
 # [outbound] table, which merod reads at start from the file MEROD_SETTINGS names.
 outbound_settings() {
   local hosts
   hosts="$(get_meta outbound-hosts | tr -d '\r\n')"
+  rm -f "$MEROD_SECRETS_FILE"
   if [[ -z "$hosts" ]]; then
     log "OUTBOUND off"
+    [[ -z "$(get_meta outbound-secrets)" ]] || log "WARN: outbound-secrets ignored: outbound is off"
     return 0
   fi
   [[ "$hosts" =~ ^([*]|${HOST_RE}(,${HOST_RE})*)$ ]] || fatal "instance metadata \
@@ -1845,6 +1848,62 @@ outbound_settings() {
   printf 'MEROD_SETTINGS="%s"\n' "$MEROD_SETTINGS_FILE" >> /etc/calimero/merod.env
   chmod 0644 /etc/calimero/merod.env
   log "OUTBOUND (hosts=$hosts)"
+  outbound_secrets
+}
+
+# `outbound-secrets`, when set: JSON of NAME -> { value, packages, signers, hosts }. Each
+# value goes only to MEROD_SECRETS_FILE (0600) as OUTBOUND_SECRET_NAME, which merod's
+# [outbound.env_secrets.NAME] names; a malformed one stops the boot, naming no value.
+outbound_secrets() {
+  local json names
+  json="$(get_meta outbound-secrets)"
+  [[ -n "$json" ]] || return 0
+  names="$(umask 077 && printf '%s' "$json" | python3 -c '
+import json, re, sys
+settings, secrets = sys.argv[1], sys.argv[2]
+NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+VALUE = re.compile(r"[!-~]{1,4096}")
+FIELD = {
+    "packages": re.compile(r"[a-z0-9][a-z0-9.-]{0,127}"),
+    "signers": re.compile(r"did:key:z[1-9A-HJ-NP-Za-km-z]{1,128}"),
+    "hosts": re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?"),
+}
+def bad():
+    sys.exit(1)
+try:
+    given = json.load(sys.stdin)
+except ValueError:
+    bad()
+if not isinstance(given, dict) or not 0 < len(given) <= 16:
+    bad()
+tables, lines = [], []
+for name, s in given.items():
+    if not NAME.fullmatch(name) or not isinstance(s, dict) or set(s) != {"value", *FIELD}:
+        bad()
+    if not isinstance(s["value"], str) or not VALUE.fullmatch(s["value"]):
+        bad()
+    for field, pattern in FIELD.items():
+        items = s[field]
+        if not isinstance(items, list) or not 0 < len(items) <= 16:
+            bad()
+        if not all(isinstance(i, str) and pattern.fullmatch(i) for i in items):
+            bad()
+    var = "OUTBOUND_SECRET_" + name
+    tables.append(f"\n[outbound.env_secrets.{name}]\nenv = \"{var}\"\n" + "".join(
+        f"{field} = {json.dumps(s[field])}\n" for field in FIELD))
+    escaped = s["value"].replace("\\", "\\\\").replace("\"", "\\\"")
+    lines.append(f"{var}=\"{escaped}\"\n")
+with open(settings, "a") as out:
+    out.write("".join(tables))
+with open(secrets, "w") as out:
+    out.write("".join(lines))
+print(",".join(given))
+' "$MEROD_SETTINGS_FILE" "$MEROD_SECRETS_FILE")" || {
+    rm -f "$MEROD_SECRETS_FILE"
+    fatal "instance metadata 'outbound-secrets' must be JSON of NAME -> { value, packages, \
+signers, hosts }, each well formed; refusing to start merod with it"
+  }
+  log "OUTBOUND secrets ($names)"
 }
 
 mkdir -p "$CALIMERO_HOME"

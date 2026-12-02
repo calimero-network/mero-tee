@@ -16,6 +16,11 @@
 #   * no key -> no file, no MEROD_SETTINGS, OUTBOUND off
 #   * anything but `*` or comma-separated hosts -> refused before merod init
 #   * a job node -> no file, no MEROD_SETTINGS, the key ignored with a warning
+#   * `outbound-secrets` (JSON of NAME -> value, packages, signers, hosts) ->
+#     an [outbound.env_secrets.NAME] table naming OUTBOUND_SECRET_NAME and the
+#     value in merod-secrets.env (mode 0600), never in the settings file or the
+#     log; malformed -> refused before merod init; without outbound-hosts, on a
+#     job node, or on a later boot without the key -> no secrets file
 #
 # Usage: scripts/ci/tests/calimero-init-outbound-settings-test.sh
 # shellcheck disable=SC2016
@@ -155,4 +160,56 @@ expect_off job
 logged job "WARN: job-node ignores replica-only metadata: outbound-hosts" \
   || fail "a job node must say it ignores outbound-hosts: $(cat "$WORK/job/log")"
 
-echo "OK: merod's [outbound] settings follow outbound-hosts on every boot, checked, and never on a job node"
+# --- outbound-secrets ----------------------------------------------------------
+SIGNER='did:key:z6MknF3p5L5FDHJQ7FREUapuX4Wmp4MtF6WrHYaXS2B3eZQd'
+VALUE='sk-te"st\value'
+secrets_json() { # NAME VALUE: one secret for com.example.app on api.example.com
+  python3 -c 'import json,sys; print(json.dumps({sys.argv[1]: {"value": sys.argv[2], "packages": ["com.example.app"], "signers": [sys.argv[3]], "hosts": ["api.example.com"]}}))' "$1" "$2" "$SIGNER"
+}
+secrets_file() { echo "$WORK/$1/run/merod-secrets.env"; }
+
+boot sec existing 'outbound-hosts=api.example.com' "outbound-secrets=$(secrets_json API_KEY "$VALUE")"
+[[ "$(rc sec)" == 0 ]] || fail "a boot with outbound-secrets failed: $(cat "$WORK/sec/log")"
+python3 - "$WORK/sec/run/merod-settings.toml" "$SIGNER" <<'PY' || fail "the settings file does not name the secret's variable and scope"
+import sys, tomllib
+got = tomllib.load(open(sys.argv[1], "rb"))
+want = {"outbound": {"enabled": True, "hosts": ["api.example.com"], "env_secrets": {"API_KEY": {
+    "env": "OUTBOUND_SECRET_API_KEY", "packages": ["com.example.app"], "signers": [sys.argv[2]],
+    "hosts": ["api.example.com"]}}}}
+sys.exit(0 if got == want else f"got {got}")
+PY
+f="$(secrets_file sec)"
+[[ "$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f")" == 600 ]] || fail "merod-secrets.env must be mode 0600"
+[[ "$(cat "$f")" == 'OUTBOUND_SECRET_API_KEY="sk-te\"st\\value"' ]] || fail "merod-secrets.env holds: $(cat "$f")"
+grep -qF 'sk-te' "$WORK/sec/run/merod-settings.toml" "$WORK/sec/log" "$WORK/sec/merod.env" && fail "the value leaked outside merod-secrets.env"
+logged sec "OUTBOUND secrets (API_KEY)" || fail "the boot must log the secret's name: $(cat "$WORK/sec/log")"
+boot sec existing 'outbound-hosts=api.example.com'
+[[ "$(rc sec)" == 0 && ! -e "$(secrets_file sec)" ]] || fail "a later boot without outbound-secrets must leave no secrets file"
+
+n=0
+long="$(printf 'k%.0s' $(seq 4097))"
+for bad in 'not json' '[]' '{"lower": {"value": "v", "packages": ["com.example.app"], "signers": ["'"$SIGNER"'"], "hosts": ["api.example.com"]}}' \
+           "$(secrets_json API_KEY '')" "$(secrets_json API_KEY 'has space')" "$(secrets_json API_KEY "$long")" \
+           "$(secrets_json API_KEY $'line\nbreak')" \
+           '{"API_KEY": {"value": "v", "packages": ["Bad Package"], "signers": ["'"$SIGNER"'"], "hosts": ["api.example.com"]}}' \
+           '{"API_KEY": {"value": "v", "packages": ["com.example.app"], "signers": ["not-a-did"], "hosts": ["api.example.com"]}}' \
+           '{"API_KEY": {"value": "v", "packages": ["com.example.app"], "signers": ["'"$SIGNER"'"], "hosts": ["https://api.example.com"]}}' \
+           '{"API_KEY": {"value": "v", "packages": [], "signers": ["'"$SIGNER"'"], "hosts": ["api.example.com"]}}' \
+           '{"API_KEY": {"value": "v", "packages": ["com.example.app"], "signers": ["'"$SIGNER"'"]}}' \
+           '{"API_KEY": {"value": "v", "packages": ["com.example.app"], "signers": ["'"$SIGNER"'"], "hosts": ["api.example.com"], "env": "MEROD_DEV"}}'; do
+  n=$((n + 1))
+  boot "badsec$n" fresh "${FRESH[@]}" 'outbound-hosts=api.example.com' "outbound-secrets=$bad"
+  [[ "$(rc "badsec$n")" != 0 ]] || fail "outbound-secrets case $n must stop the boot"
+  logged "badsec$n" "ERROR: instance metadata 'outbound-secrets'" || fail "outbound-secrets case $n must be refused by name: $(cat "$WORK/badsec$n/log")"
+  [[ ! -f "$WORK/badsec$n/init-ran" && ! -e "$(secrets_file "badsec$n")" ]] || fail "outbound-secrets case $n must be refused before merod init, with no secrets file"
+done
+
+boot secoff fresh "${FRESH[@]}" "outbound-secrets=$(secrets_json API_KEY v)"
+[[ "$(rc secoff)" == 0 && ! -e "$(secrets_file secoff)" ]] || fail "outbound-secrets without outbound-hosts must write no secrets file"
+logged secoff "WARN: outbound-secrets ignored: outbound is off" || fail "outbound-secrets without outbound-hosts must say it is ignored"
+
+boot secjob fresh job-node=true "cluster-identity=$JID" node-id=7 cluster=eu1 "outbound-secrets=$(secrets_json API_KEY v)"
+[[ "$(rc secjob)" == 0 && ! -e "$(secrets_file secjob)" ]] || fail "a job node must write no secrets file"
+logged secjob "outbound-secrets" || fail "a job node must say it ignores outbound-secrets: $(cat "$WORK/secjob/log")"
+
+echo "OK: merod's [outbound] settings follow outbound-hosts on every boot, checked, and never on a job node; outbound-secrets reach only merod-secrets.env"

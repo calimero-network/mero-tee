@@ -19,8 +19,10 @@
 #     MEROD_METRICS_LISTEN; nothing else in mero-tee/ writes one;
 #   * the merod.service unit (roles/merotee/tasks/main.yml) has only the
 #     whitelisted directives, Environment= only MEROD_LISTEN and
-#     MEROD_METRICS_LISTEN on loopback, EnvironmentFile= only merod.env, and
-#     ExecStart= takes no flags beyond --home, --node and `run`.
+#     MEROD_METRICS_LISTEN on loopback, EnvironmentFile= only merod.env and
+#     merod-secrets.env, and ExecStart= takes no flags beyond --home, --node and `run`;
+#   * merod-secrets.env is written only by outbound_secrets, whose variables all
+#     start OUTBOUND_SECRET_, so no instance metadata becomes a MEROD_* setting.
 #
 # The checker is then run against mutated copies (a new key, an echo, a
 # debug-only key on locked-read-only, a new Environment= or ExecStartPre=, a
@@ -84,7 +86,14 @@ UNIT_DIRECTIVES = {
     "Install": {"WantedBy"},
 }
 UNIT_ENVIRONMENT = {"MEROD_LISTEN=127.0.0.1:2528", "MEROD_METRICS_LISTEN=127.0.0.1:9464"}
-UNIT_ENVIRONMENT_FILE = "-/etc/calimero/merod.env"
+UNIT_ENVIRONMENT_FILES = {"-/etc/calimero/merod.env", "-/run/calimero/merod-secrets.env"}
+SECRETS_REF = re.compile(r'merod-secrets\.env|MEROD_SECRETS_FILE')
+SECRETS_ALLOWED = [
+    re.compile(r'^MEROD_SECRETS_FILE="/run/calimero/merod-secrets\.env"(\s+#.*)?$'),
+    re.compile(r'^rm -f "\$MEROD_SECRETS_FILE"$'),
+    re.compile(r'^\' "\$MEROD_SETTINGS_FILE" "\$MEROD_SECRETS_FILE"\)" \|\| \{$'),
+]
+SECRETS_PREFIX = 'var = "OUTBOUND_SECRET_" + name'
 UNIT_EXEC_START = "/usr/local/bin/merod --home /mnt/data/merod --node default run"
 DROPIN_DIR = "/run/systemd/system/merod.service.d"
 DROPIN_WRITE = (
@@ -182,6 +191,15 @@ def env_keys(profile):
                 and "edit" not in line and "import-environment" not in line:
             continue
         finding(f"{profile}:{i + 1}: touches merod.service other than the job-node drop-in: {line}")
+    # merod-secrets.env: named only to define, clear and fill it in outbound_secrets.
+    for i, raw in enumerate(lines):
+        line = raw.strip()
+        if not SECRETS_REF.search(line) or line.startswith(("#", "log ", "fatal ")):
+            continue
+        if not any(p.match(line) for p in SECRETS_ALLOWED):
+            finding(f"{profile}:{i + 1}: writes merod-secrets.env other than in outbound_secrets: {line}")
+    if SECRETS_PREFIX not in text:
+        finding(f"{profile}: outbound_secrets no longer names its variables OUTBOUND_SECRET_<NAME>")
     for i, raw in enumerate(lines):
         if re.search(r'systemctl\s+(set-environment|import-environment)', raw) \
                 and not raw.strip().startswith("#"):
@@ -247,8 +265,8 @@ else:
                 envs.add(item)
                 if item not in UNIT_ENVIRONMENT:
                     finding(f"merod.service:{n}: Environment={item} is not whitelisted")
-        elif key == "EnvironmentFile" and value != UNIT_ENVIRONMENT_FILE:
-            finding(f"merod.service:{n}: EnvironmentFile={value}, expected {UNIT_ENVIRONMENT_FILE}")
+        elif key == "EnvironmentFile" and value not in UNIT_ENVIRONMENT_FILES:
+            finding(f"merod.service:{n}: EnvironmentFile={value}, expected one of {sorted(UNIT_ENVIRONMENT_FILES)}")
         elif key == "ExecStart" and value != UNIT_EXEC_START:
             finding(f"merod.service:{n}: ExecStart={value}, expected {UNIT_EXEC_START}")
 
@@ -330,5 +348,12 @@ mutate unit-exec-start-flag tasks \
 mutate unit-environment-file tasks \
   "s.replace('EnvironmentFile=-/etc/calimero/merod.env', 'EnvironmentFile=-/etc/calimero/merod.env\\n        EnvironmentFile=-/mnt/data/extra.env', 1)" \
   "EnvironmentFile=-/mnt/data/extra.env"
+
+mutate secrets-write template \
+  "s.replace('$ANCHOR', 'printf \\'MEROD_DEV=\"true\"\\\\n\\' >\"\$MEROD_SECRETS_FILE\"\\n$ANCHOR', 1)" \
+  "writes merod-secrets.env other than in outbound_secrets"
+mutate secrets-prefix template \
+  "s.replace('var = \"OUTBOUND_SECRET_\" + name', 'var = \"MEROD_\" + name', 1)" \
+  "no longer names its variables OUTBOUND_SECRET_"
 
 echo "PASS: merod.env and merod.service carry only whitelisted keys, on every profile"

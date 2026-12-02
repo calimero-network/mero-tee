@@ -244,6 +244,9 @@
         # and merod.env can carry is whitelisted in
         # scripts/ci/tests/merod-env-whitelist-test.sh.
         EnvironmentFile=-/etc/calimero/merod.env
+        # Outbound secrets' values (calimero-init, `outbound-secrets`), root only, each named
+        # OUTBOUND_SECRET_<NAME>, never a merod setting: merod reads them as [outbound.env_secrets].
+        EnvironmentFile=-/run/calimero/merod-secrets.env
         # The node API, on loopback: traefik is the only way in, and forwards
         # every path here (roles/mero-traefik, traefik-routing.yml.j2).
         Environment=MEROD_LISTEN=127.0.0.1:2528
