@@ -80,6 +80,23 @@ one-time X25519 key its quote and signature commit to — gets the key back as
 A request without `sealToB64` is refused unless `MERO_KMS_REQUIRE_SEALED_KEY_RELEASE=false`.
 See `src/sealed.rs`; the format is merod's `kms::sealed`, pinned by shared vectors.
 
+**Post-quantum release (`pq/v1`).** A recording of that exchange opens for
+whoever later breaks X25519, so a node can ask for the release sealed under
+ML-KEM-1024 (FIPS 203, aws-lc-rs) as well (core `docs/design/post-quantum.md`
+section 3):
+
+- `/attest` with `capabilities: true` and `acceptCapabilities: ["pq/v1"]` answers
+  `capabilities: ["rollback/v1", "pq/v1"]`, committed as below with
+  `"rollback/v1,pq/v1"`. Without the field the answer is `["rollback/v1"]`, as
+  before; names this KMS does not know are ignored (at most 16, 64 bytes each).
+- `/get-key` with `mlKemEncapsulationKey` (base64, 1568 bytes; needs `sealToB64`):
+  the quote binds `SHA-256("mero-kms/sealed-get-key/v3" ‖ sealTo ‖ ek ‖ peerId [‖
+  nodeId as 8 bytes BE])`, the signed payload gains `mlKemEncapsulationKeySha256Hex`,
+  and the answer adds `mlKemCiphertext` (base64). What a v1 or v2 release seals is
+  sealed under `HKDF-SHA256(salt nonce, ikm X25519 secret ‖ ML-KEM secret, info
+  "mero-kms/sealed-key/v3" ‖ transport key ‖ sealTo ‖ SHA-256(ek) ‖ SHA-256(ct) ‖
+  peerId)`, AES-256-GCM with the peer id as associated data.
+
 **Rollback counters.** A host can restart a node on an older copy of its disk,
 and sealing hides a copy's content, not its age. So mero-kms keeps, per cluster key
 path, an `epoch` (forced rollbacks) and per node id an entry `(generation, mark)`

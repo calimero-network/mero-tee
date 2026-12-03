@@ -179,6 +179,39 @@ node ◀─{ sealedKeyB64, sealNonceB64 }─────────── KMS
   ]}
 />
 
+### Post-quantum release (`pq/v1`)
+
+Whoever records the exchange above and later breaks X25519 (with a quantum
+computer) could open the sealed key, even though nobody in the middle can read it
+today. So the release is also sealed under ML-KEM-1024 (FIPS 203), the format of
+core's `docs/design/post-quantum.md` section 3:
+
+- **Ask.** The node adds `"acceptCapabilities": ["pq/v1"]` to its `/attest`
+  request; this KMS then reports `["rollback/v1", "pq/v1"]` and its quote commits
+  to that list. Without the field it reports `["rollback/v1"]` as before, so a
+  merod that predates `pq/v1` is never shown a list it refuses.
+- **Request.** The node adds a one-time ML-KEM-1024 encapsulation key,
+  `mlKemEncapsulationKey` (base64, 1568 bytes). Its quote binds
+  `SHA-256("mero-kms/sealed-get-key/v3" ‖ sealTo ‖ mlKemEncapsulationKey ‖ peerId
+  [‖ rollbackNodeId])` and its signed payload adds
+  `mlKemEncapsulationKeySha256Hex`.
+- **Seal.** The KMS encapsulates to that key, `(ct, ss)`, and seals what a v1 or
+  v2 release would (the key's hex, or the record with the rollback counters)
+  under `HKDF-SHA256(salt = nonce, ikm = X25519 secret ‖ ss, info =
+  "mero-kms/sealed-key/v3" ‖ transport key ‖ sealTo ‖ SHA-256(ek) ‖ SHA-256(ct) ‖
+  peerId)`, answering `mlKemCiphertext` (base64) beside `sealedKeyB64` and
+  `sealNonceB64`. The release stays closed while either X25519 or ML-KEM holds.
+- **Downgrade.** A relay can drop `acceptCapabilities`, and the KMS's genuine
+  quote then commits to `["rollback/v1"]`. The release policy therefore names
+  `kms.required_capabilities: ["rollback/v1", "pq/v1"]`, and a merod that reads
+  it refuses a KMS whose attested list lacks one.
+
+| Node | KMS | Release |
+| --- | --- | --- |
+| predates `pq/v1` | has it | v1/v2 as before (`pq/v1` not reported, the policy field ignored) |
+| has `pq/v1` | predates it | v1/v2 as before (an older policy names no requirement) |
+| has `pq/v1` | has it | v3 |
+
 ## Security properties
 
 - **Single-use challenges, per replica.** Each replica remembers the challenges it has

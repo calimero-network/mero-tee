@@ -32,7 +32,19 @@ pub struct KmsAttestRequest {
     /// and commit to it, with the v2 binding (`sealed::attest_binding_v2`).
     #[serde(default)]
     pub capabilities: bool,
+    /// With `capabilities`: the capabilities beyond `rollback/v1` the caller
+    /// can use (`pq/v1`). Only these are reported, so a merod that predates
+    /// one is never shown a list it refuses. Names this KMS does not know are
+    /// ignored; at most [`MAX_ACCEPT_CAPABILITIES`] of at most
+    /// [`MAX_CAPABILITY_LEN`] bytes each.
+    #[serde(default)]
+    pub accept_capabilities: Vec<String>,
 }
+
+/// The most entries `acceptCapabilities` may hold.
+const MAX_ACCEPT_CAPABILITIES: usize = 16;
+/// The longest name an `acceptCapabilities` entry may have.
+const MAX_CAPABILITY_LEN: usize = 64;
 
 /// Response body for the KMS attestation endpoint.
 #[derive(Debug, Serialize)]
@@ -49,7 +61,8 @@ pub struct KmsAttestResponse {
     /// Base64 CCEL event log, present when the request asked for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event_log_b64: Option<String>,
-    /// What this KMS can do (`sealed::CAPABILITIES`), present when asked with
+    /// What this KMS can do (`sealed::capabilities_for`: `rollback/v1`, and
+    /// whichever of the rest the caller accepts), present when asked with
     /// `transportKey`; the quote then commits to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Vec<String>>,
@@ -65,11 +78,26 @@ pub(crate) async fn attest_kms_handler(
 ) -> Result<Json<KmsAttestResponse>, ServiceError> {
     let nonce = decode_fixed_b64_32("nonceB64", &request.nonce_b64)?;
     let binding = resolve_attestation_binding(request.binding_b64.as_deref())?;
-    let capabilities = request.transport_key && request.capabilities;
-    let (binding, transport_public) = if capabilities {
+    if request.accept_capabilities.len() > MAX_ACCEPT_CAPABILITIES
+        || request
+            .accept_capabilities
+            .iter()
+            .any(|c| c.len() > MAX_CAPABILITY_LEN)
+    {
+        return Err(ServiceError::InvalidAttestationRequest(format!(
+            "acceptCapabilities holds at most {MAX_ACCEPT_CAPABILITIES} names of at most \
+             {MAX_CAPABILITY_LEN} bytes"
+        )));
+    }
+    let capabilities = (request.transport_key && request.capabilities)
+        .then(|| sealed::capabilities_for(&request.accept_capabilities));
+    let (binding, transport_public) = if let Some(capabilities) = &capabilities {
         let transport = state.backend.transport_key()?;
         let public = *transport.public();
-        (sealed::attest_binding_v2(&binding, &public), Some(public))
+        (
+            sealed::attest_binding_v2(&binding, &public, capabilities),
+            Some(public),
+        )
     } else if request.transport_key {
         let transport = state.backend.transport_key()?;
         let public = *transport.public();
@@ -90,12 +118,8 @@ pub(crate) async fn attest_kms_handler(
         report_data_hex: hex::encode(report_data),
         transport_public_key_b64: transport_public.map(|public| BASE64.encode(public)),
         event_log_b64: event_log,
-        capabilities: capabilities.then(|| {
-            sealed::CAPABILITIES
-                .iter()
-                .map(|c| (*c).to_owned())
-                .collect()
-        }),
+        capabilities: capabilities
+            .map(|capabilities| capabilities.iter().map(|c| (*c).to_owned()).collect()),
     }))
 }
 

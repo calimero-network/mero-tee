@@ -405,6 +405,7 @@ fn test_get_key_response_debug_redacts_the_key() {
         key: Some("00112233445566778899aabbccddeeff".to_owned()),
         sealed_key_b64: Some("c2VhbGVk".to_owned()),
         seal_nonce_b64: None,
+        ml_kem_ciphertext: None,
     };
     let printed = format!("{response:?}");
     assert!(
