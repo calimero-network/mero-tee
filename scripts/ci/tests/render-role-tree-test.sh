@@ -264,10 +264,12 @@ jq -n '{allowed_tcb_statuses: ["UpToDate"]}
   + ([["mrtd", "a"], ["rtmr0", "b"], ["rtmr1", "c"], ["rtmr2", "d"], ["rtmr3", "e"]]
      | map({key: "allowed_\(.[0])", value: [.[1] * 96]}) | from_entries)' > "${kms_policy}"
 kms_render() {
-  python3 "${TOOL}" "${REPO_ROOT}/mero-tee/playbook-kms.yml" --out "${work}/$1" --manifest "${work}/$1.json" \
+  local out="$1" policy="$2"
+  shift 2
+  python3 "${TOOL}" "${REPO_ROOT}/mero-tee/playbook-kms.yml" --out "${work}/${out}" --manifest "${work}/${out}.json" \
     --cache "${work}/empty" -e lockdown_profile=locked-read-only -e image_version=0.0.0 \
-    -e "mero_kms_binary=${work}/mero-kms" -e "kms_node_policy_file=$2" -e kms_agent_policy_file= \
-    --role mero-kms --role cleanup --role merod-lockdown
+    -e "mero_kms_binary=${work}/mero-kms" -e "kms_node_policy_file=${policy}" -e kms_agent_policy_file= \
+    --role mero-kms --role cleanup --role merod-lockdown "$@"
 }
 kms_render kms "${kms_policy}" >/dev/null || fail "the KMS playbook's roles do not render"
 grep -q '^IMAGE_PROFILE="locked-read-only"$' "${work}/kms/usr/local/lib/mero-kms/init.sh" || fail "kms-init not rendered for the profile"
@@ -275,6 +277,13 @@ for path in etc/mero-kms/kms.env etc/systemd/system/mero-kms.service usr/local/b
   [[ -e "${work}/kms/${path}" ]] || fail "KMS playbook: ${path} not rendered"
 done
 grep -q '^ALLOWED_RTMR3=e\{96\}$' "${work}/kms/etc/mero-kms/kms.env" || fail "the node allowlist is not in kms.env"
+# Rollback counters are held by a majority of the baked replica count, and
+# kms-init needs kms-peers on every replica when it is above 1.
+grep -q '^MERO_KMS_REPLICAS=5$' "${work}/kms/etc/mero-kms/kms.env" || fail "kms.env does not bake MERO_KMS_REPLICAS=5"
+grep -q '^REPLICAS="5"$' "${work}/kms/usr/local/lib/mero-kms/init.sh" || fail "kms-init does not know the replica count"
+if kms_render kms-one "${kms_policy}" -e kms_replicas=1 >/dev/null 2>&1; then
+  fail "a locked-read-only KMS with one replica (per-replica rollback counters) rendered"
+fi
 jq '.allowed_rtmr3 = []' "${kms_policy}" > "${work}/kms-empty.json"
 if kms_render kms-empty "${work}/kms-empty.json" >/dev/null 2>&1; then
   fail "a KMS image with an empty RTMR3 allowlist rendered"
