@@ -417,11 +417,12 @@ async fn replicas_of_another_cluster_do_not_count() {
     }
 }
 
-/// The whole v2 release over a mock quote: the record is sealed, names the
-/// node's counter, and its session key moves that counter.
+/// The whole release with the node's counter over a mock quote: the record is
+/// sealed, names the node's counter, and its session key moves that counter.
 #[cfg(feature = "mock-attestation")]
 #[tokio::test]
-async fn a_v2_release_carries_the_counter_sealed() {
+async fn a_release_carries_the_counter_sealed() {
+    use aws_lc_rs::kem::{DecapsulationKey, ML_KEM_1024};
     use curve25519_dalek::montgomery::MontgomeryPoint;
 
     use crate::handlers::get_key::signature_payload;
@@ -438,12 +439,21 @@ async fn a_v2_release_carries_the_counter_sealed() {
     let node_secret = [0x33; 32];
     let seal_to = MontgomeryPoint::mul_base_clamped(node_secret).0;
     let transport = *tdx.transport_key().unwrap().public();
+    let ml_kem = DecapsulationKey::generate(&ML_KEM_1024).unwrap();
+    let ek = ml_kem
+        .encapsulation_key()
+        .unwrap()
+        .key_bytes()
+        .unwrap()
+        .as_ref()
+        .to_vec();
 
     // Release for `node`, signing `signed_node` (None: the node id unsigned).
     let release = |node: u64, signed_node: Option<u64>| {
         let app = app.clone();
         let keypair = keypair.clone();
         let peer = peer.clone();
+        let ek = ek.clone();
         async move {
             let challenge = read_json_body(
                 post(&app, "/challenge", &serde_json::json!({ "peerId": peer })).await,
@@ -457,7 +467,12 @@ async fn a_v2_release_carries_the_counter_sealed() {
                 .unwrap();
             let mut report_data = [0u8; 64];
             report_data[..32].copy_from_slice(&nonce);
-            report_data[32..].copy_from_slice(&sealed::request_binding_v2(&seal_to, &peer, node));
+            report_data[32..].copy_from_slice(&sealed::request_binding_v3(
+                &seal_to,
+                &ek,
+                &peer,
+                Some(node),
+            ));
             let quote =
                 calimero_tee_attestation::generate_mock_attestation(report_data).quote_bytes;
             let payload = signature_payload(
@@ -465,8 +480,9 @@ async fn a_v2_release_carries_the_counter_sealed() {
                 &nonce,
                 &quote,
                 &peer,
-                Some(&seal_to),
+                &seal_to,
                 signed_node,
+                &ek,
             )
             .unwrap();
             let body = serde_json::json!({
@@ -477,6 +493,7 @@ async fn a_v2_release_carries_the_counter_sealed() {
                 "signatureB64": BASE64.encode(keypair.sign(&payload).unwrap()),
                 "sealToB64": BASE64.encode(seal_to),
                 "rollbackNodeId": node,
+                "mlKemEncapsulationKey": BASE64.encode(&ek),
             });
             let response = post(&app, "/get-key", &body).await;
             let status = response.status();
@@ -484,21 +501,16 @@ async fn a_v2_release_carries_the_counter_sealed() {
         }
     };
     let open = |json: &serde_json::Value, nonce: &[u8; 32]| -> serde_json::Value {
-        let sealed_record = BASE64
-            .decode(json["sealedKeyB64"].as_str().unwrap())
-            .unwrap();
-        let seal_nonce: [u8; 12] = BASE64
-            .decode(json["sealNonceB64"].as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let plain = sealed::open_v2(
+        let decode = |field: &str| BASE64.decode(json[field].as_str().unwrap()).unwrap();
+        let plain = sealed::open_v3(
             &node_secret,
+            &ml_kem,
             &transport,
             nonce,
             &peer,
-            &seal_nonce,
-            &sealed_record,
+            &decode("mlKemCiphertext"),
+            &decode("sealNonceB64").try_into().unwrap(),
+            &decode("sealedKeyB64"),
         )
         .expect("the record opens for the node");
         serde_json::from_slice(&plain).unwrap()
@@ -520,7 +532,7 @@ async fn a_v2_release_carries_the_counter_sealed() {
     assert_eq!(
         record["keyHex"].as_str().unwrap(),
         tdx.derive_key_hex(&path).unwrap().as_str(),
-        "the same key a v1 release gives"
+        "the same key a release without counters gives"
     );
 
     // The sealed session key moves the counter, and the next release says so.
@@ -580,7 +592,11 @@ async fn attest_commits_to_its_capabilities_when_asked() {
     assert_eq!(v2["capabilities"], serde_json::json!(["rollback/v1"]));
     assert_eq!(
         v2["reportDataHex"].as_str().unwrap()[64..],
-        hex::encode(sealed::attest_binding_v2(&default_binding, &transport))
+        hex::encode(sealed::attest_binding_v2(
+            &default_binding,
+            &transport,
+            &[sealed::ROLLBACK_V1]
+        ))
     );
 
     let v1 = read_json_body(post(&app, "/attest", &ask(false)).await).await;
@@ -589,4 +605,247 @@ async fn attest_commits_to_its_capabilities_when_asked() {
         v1["reportDataHex"].as_str().unwrap()[64..],
         hex::encode(sealed::attest_binding(&default_binding, &transport))
     );
+}
+
+/// The v3 release (`pq/v1`), the only one: the key or the record with the
+/// counters, sealed under the node's X25519 and ML-KEM-1024 keys; the quote and
+/// the signature commit to both, so neither a relay nor an unsigned request
+/// can swap one, and a request without either is refused.
+#[cfg(feature = "mock-attestation")]
+#[tokio::test]
+async fn a_v3_release_is_sealed_under_the_nodes_ml_kem_key_too() {
+    use aws_lc_rs::kem::{DecapsulationKey, ML_KEM_1024};
+    use curve25519_dalek::montgomery::MontgomeryPoint;
+
+    use crate::handlers::get_key::signature_payload;
+    use crate::sealed;
+
+    let tdx = backend(7);
+    let config = Config {
+        accept_mock_attestation: true,
+        ..Config::default()
+    };
+    let app = create_router(config, Arc::clone(&tdx));
+    let keypair = Keypair::generate_ed25519();
+    let peer = keypair.public().to_peer_id().to_base58();
+    let node_secret = [0x33; 32];
+    let seal_to = MontgomeryPoint::mul_base_clamped(node_secret).0;
+    let transport = *tdx.transport_key().unwrap().public();
+    let ml_kem = DecapsulationKey::generate(&ML_KEM_1024).unwrap();
+    let ek = ml_kem
+        .encapsulation_key()
+        .unwrap()
+        .key_bytes()
+        .unwrap()
+        .as_ref()
+        .to_vec();
+    let other_ek = DecapsulationKey::generate(&ML_KEM_1024)
+        .unwrap()
+        .encapsulation_key()
+        .unwrap()
+        .key_bytes()
+        .unwrap()
+        .as_ref()
+        .to_vec();
+
+    // How a request is made: which ML-KEM key the quote binds, which the
+    // signature covers, which is sent.
+    struct Ask<'a> {
+        node: Option<u64>,
+        quoted: &'a [u8],
+        signed: &'a [u8],
+        sent: Option<&'a [u8]>,
+        seal_to: bool,
+    }
+    let release = |ask: Ask<'_>| {
+        let app = app.clone();
+        let keypair = keypair.clone();
+        let peer = peer.clone();
+        let quoted = ask.quoted.to_vec();
+        let signed = ask.signed.to_vec();
+        let sent = ask.sent.map(<[u8]>::to_vec);
+        async move {
+            let challenge = read_json_body(
+                post(&app, "/challenge", &serde_json::json!({ "peerId": peer })).await,
+            )
+            .await;
+            let challenge_id = challenge["challengeId"].as_str().unwrap().to_owned();
+            let nonce: [u8; 32] = BASE64
+                .decode(challenge["nonceB64"].as_str().unwrap())
+                .unwrap()
+                .try_into()
+                .unwrap();
+            let mut report_data = [0u8; 64];
+            report_data[..32].copy_from_slice(&nonce);
+            report_data[32..].copy_from_slice(&sealed::request_binding_v3(
+                &seal_to, &quoted, &peer, ask.node,
+            ));
+            let quote =
+                calimero_tee_attestation::generate_mock_attestation(report_data).quote_bytes;
+            let payload = signature_payload(
+                &challenge_id,
+                &nonce,
+                &quote,
+                &peer,
+                &seal_to,
+                ask.node,
+                &signed,
+            )
+            .unwrap();
+            let mut body = serde_json::json!({
+                "challengeId": challenge_id,
+                "quoteB64": BASE64.encode(&quote),
+                "peerId": peer,
+                "peerPublicKeyB64": BASE64.encode(keypair.public().encode_protobuf()),
+                "signatureB64": BASE64.encode(keypair.sign(&payload).unwrap()),
+            });
+            if ask.seal_to {
+                body["sealToB64"] = BASE64.encode(seal_to).into();
+            }
+            if let Some(node) = ask.node {
+                body["rollbackNodeId"] = node.into();
+            }
+            if let Some(ek) = &sent {
+                body["mlKemEncapsulationKey"] = BASE64.encode(ek).into();
+            }
+            let response = post(&app, "/get-key", &body).await;
+            let status = response.status();
+            (status, read_json_body(response).await, nonce)
+        }
+    };
+    let open = |json: &serde_json::Value, nonce: &[u8; 32]| {
+        let decode = |field: &str| BASE64.decode(json[field].as_str().unwrap()).unwrap();
+        sealed::open_v3(
+            &node_secret,
+            &ml_kem,
+            &transport,
+            nonce,
+            &peer,
+            &decode("mlKemCiphertext"),
+            &decode("sealNonceB64").try_into().unwrap(),
+            &decode("sealedKeyB64"),
+        )
+    };
+    let path = key_path_for_peer(&Config::default(), Role::Node, &peer);
+    let key_hex = tdx.derive_key_hex(&path).unwrap().to_string();
+    let v3 = |node| Ask {
+        node,
+        quoted: &ek,
+        signed: &ek,
+        sent: Some(&ek),
+        seal_to: true,
+    };
+
+    // With the node's counters: the v2 record, sealed v3.
+    let (status, json, nonce) = release(v3(Some(NODE))).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(json.get("key").is_none());
+    let record: serde_json::Value =
+        serde_json::from_slice(&open(&json, &nonce).expect("the record opens")).unwrap();
+    assert_eq!(record["keyHex"].as_str().unwrap(), key_hex);
+    assert_eq!(record["epoch"], 0);
+    assert!(record["sessionKeyHex"].is_string(), "{record}");
+
+    // Without counters: the key's hex, sealed v3.
+    let (status, json, nonce) = release(v3(None)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(open(&json, &nonce).unwrap(), key_hex.as_bytes());
+
+    // A relay swaps the ML-KEM key: the node's quote names another.
+    let (status, json, _) = release(Ask {
+        sent: Some(&other_ek),
+        signed: &other_ek,
+        ..v3(Some(NODE))
+    })
+    .await;
+    assert_ne!(status, StatusCode::OK, "{json}");
+    assert!(json.get("sealedKeyB64").is_none());
+
+    // The signature covers another key: refused.
+    let (status, json, _) = release(Ask {
+        signed: &other_ek,
+        ..v3(Some(NODE))
+    })
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{json}");
+    assert_eq!(json["error"], "invalid_signature");
+
+    // A relay strips the key, or a merod before 1.0.0-rc.41 asks without one
+    // (a v1 or v2 request): refused, never answered under X25519 alone.
+    for node in [Some(NODE), None] {
+        let (status, json, _) = release(Ask {
+            sent: None,
+            ..v3(node)
+        })
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+        assert_eq!(
+            json["details"],
+            crate::handlers::get_key::V3_REQUIRED,
+            "{json}"
+        );
+        assert!(json.get("sealedKeyB64").is_none(), "{json}");
+    }
+
+    // An ML-KEM key without an X25519 one, or one that is not a key at all.
+    let (status, json, _) = release(Ask {
+        seal_to: false,
+        ..v3(None)
+    })
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+    let bad = [0xff; sealed::ML_KEM_ENCAPSULATION_KEY_LEN];
+    let (status, json, _) = release(Ask {
+        quoted: &bad,
+        signed: &bad,
+        sent: Some(&bad),
+        ..v3(None)
+    })
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+}
+
+/// `/attest` reports `pq/v1` only to a caller that accepts it, so a merod that
+/// predates it is answered `["rollback/v1"]` as before; the quote commits to
+/// the list it reports.
+#[cfg(feature = "mock-attestation")]
+#[tokio::test]
+async fn attest_reports_pq_only_to_callers_that_accept_it() {
+    use sha2::Digest;
+
+    use crate::sealed;
+
+    let tdx = backend(7);
+    let app = create_router(Config::default(), Arc::clone(&tdx));
+    let transport = *tdx.transport_key().unwrap().public();
+    let default_binding: [u8; 32] = sha2::Sha256::digest(b"mero-kms-attest-v1").into();
+    let ask = |accept: serde_json::Value| {
+        serde_json::json!({
+            "nonceB64": BASE64.encode([0x11; 32]),
+            "transportKey": true,
+            "capabilities": true,
+            "acceptCapabilities": accept,
+        })
+    };
+
+    let pq = read_json_body(post(&app, "/attest", &ask(serde_json::json!(["pq/v1"]))).await).await;
+    assert_eq!(
+        pq["capabilities"],
+        serde_json::json!(["rollback/v1", "pq/v1"])
+    );
+    assert_eq!(
+        pq["reportDataHex"].as_str().unwrap()[64..],
+        hex::encode(sealed::attest_binding_v2(
+            &default_binding,
+            &transport,
+            &[sealed::ROLLBACK_V1, sealed::PQ_V1]
+        ))
+    );
+
+    let old = read_json_body(post(&app, "/attest", &ask(serde_json::json!([]))).await).await;
+    assert_eq!(old["capabilities"], serde_json::json!(["rollback/v1"]));
+
+    let too_many = vec!["x"; 17];
+    let response = post(&app, "/attest", &ask(serde_json::json!(too_many))).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
