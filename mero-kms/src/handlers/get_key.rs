@@ -39,28 +39,38 @@ pub struct GetKeyRequest {
     /// Base64-encoded signature over the canonical challenge+quote+peer payload.
     pub signature_b64: String,
     /// Base64 one-time X25519 key to seal the released key to. The quote's
-    /// report data commits to it, and so does the signature.
+    /// report data commits to it, and so does the signature. Required: a
+    /// request without it is refused ([`V3_REQUIRED`]).
     #[serde(default)]
     pub seal_to_b64: Option<String>,
     /// The node id (merod's `--node-id`) whose rollback counter to release with
     /// the key (`counters`). The quote and the signature both commit to it, and
-    /// the answer is a sealed v2 record. Needs `sealToB64`.
+    /// the release seals a JSON record with the counter instead of the key's
+    /// hex.
     #[serde(default)]
     pub rollback_node_id: Option<u64>,
     /// Base64 one-time ML-KEM-1024 encapsulation key (`pq/v1`): the release is
-    /// sealed under it and `sealToB64` together, a v3 release
-    /// (`sealed::seal_v3`). The quote and the signature both commit to it.
-    /// Needs `sealToB64`.
+    /// sealed under it and `sealToB64` together (`sealed::seal_v3`). The quote
+    /// and the signature both commit to it. Required: a request without it is
+    /// refused ([`V3_REQUIRED`]).
     #[serde(default)]
     pub ml_kem_encapsulation_key: Option<String>,
 }
+
+/// Why a request without `sealToB64` or `mlKemEncapsulationKey` is refused.
+/// This service issues `sealed-key/v3` (`pq/v1`) only; the X25519-only
+/// releases and the unsealed one were deleted in a hard cutover.
+pub(crate) const V3_REQUIRED: &str = "this KMS releases keys sealed under X25519 and ML-KEM-1024 \
+     only (sealed-key/v3, pq/v1); the request needs sealToB64 and mlKemEncapsulationKey. \
+     Upgrade merod to 1.0.0-rc.41 or later.";
 
 /// The longest base64 `mlKemEncapsulationKey` read: one ML-KEM-1024 key.
 const MAX_ML_KEM_ENCAPSULATION_KEY_B64_LEN: usize =
     sealed::ML_KEM_ENCAPSULATION_KEY_LEN.div_ceil(3) * 4;
 
-/// What a v2 release seals: the key, the node's counter and a session key for
-/// its later `/rollback/*` calls. No `Debug`: it holds both keys.
+/// What a release to a request naming `rollbackNodeId` seals: the key, the
+/// node's counter and a session key for its later `/rollback/*` calls. No
+/// `Debug`: it holds both keys.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReleaseRecord<'a> {
@@ -73,44 +83,25 @@ struct ReleaseRecord<'a> {
     session_key_hex: &'a str,
 }
 
-/// Response body for the get-key endpoint.
-///
-/// `Debug` is written by hand and redacts `key`: this is the one type here that
-/// holds a node's key in the clear, and a stray `{:?}` would otherwise put it in
-/// the journal, which ships off the replica.
-#[derive(Serialize)]
+/// Response body for the get-key endpoint: a `sealed-key/v3` release. It holds
+/// no key in the clear.
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GetKeyResponse {
-    /// Derived storage encryption key, in the clear. Only for a request that did
-    /// not ask for sealing, from a merod that predates it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub key: Option<String>,
-    /// The key sealed to the request's `sealToB64` (see `sealed`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sealed_key_b64: Option<String>,
+    /// The key (or the record with the rollback counters) sealed to the
+    /// request's `sealToB64` and `mlKemEncapsulationKey` (see `sealed`).
+    pub sealed_key_b64: String,
     /// The 12-byte AES-GCM nonce of `sealedKeyB64`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub seal_nonce_b64: Option<String>,
-    /// Base64 ML-KEM-1024 ciphertext to the request's `mlKemEncapsulationKey`,
-    /// present on a v3 release: the node decapsulates it to open `sealedKeyB64`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ml_kem_ciphertext: Option<String>,
+    pub seal_nonce_b64: String,
+    /// Base64 ML-KEM-1024 ciphertext to the request's `mlKemEncapsulationKey`:
+    /// the node decapsulates it to open `sealedKeyB64`.
+    pub ml_kem_ciphertext: String,
 }
 
-impl std::fmt::Debug for GetKeyResponse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GetKeyResponse")
-            .field("key", &self.key.as_ref().map(|_| "<redacted>"))
-            .field("sealed_key_b64", &self.sealed_key_b64)
-            .field("seal_nonce_b64", &self.seal_nonce_b64)
-            .field("ml_kem_ciphertext", &self.ml_kem_ciphertext)
-            .finish()
-    }
-}
-
-/// Key release flow: validate inputs → verify and consume the challenge →
-/// verify peer signature → verify TDX attestation → enforce measurement policy
-/// → derive key from the cluster root.
+/// Key release flow: validate inputs (a `sealed-key/v3` request,
+/// [`V3_REQUIRED`]) → verify and consume the challenge → verify peer signature
+/// → verify TDX attestation → enforce measurement policy → derive key from the
+/// cluster root → seal it (`sealed::seal_v3`).
 ///
 /// The challenge is consumed *before* signature/attestation checks so that a
 /// request replayed to the same replica always fails on the second attempt
@@ -145,58 +136,40 @@ async fn release_key(
         .decode(&request.quote_b64)
         .map_err(|e| ServiceError::InvalidBase64(e.to_string()))?;
     debug!(quote_len = quote_bytes.len(), "Decoded quote");
-    let seal_to = request
-        .seal_to_b64
-        .as_deref()
-        .map(|value| super::attest::decode_fixed_b64_32("sealToB64", value))
-        .transpose()?;
-    if request.rollback_node_id.is_some() && seal_to.is_none() {
+    let (Some(seal_to), Some(ml_kem_ek)) = (
+        request.seal_to_b64.as_deref(),
+        request.ml_kem_encapsulation_key.as_deref(),
+    ) else {
         return Err(ServiceError::InvalidAttestationRequest(
-            "rollbackNodeId needs sealToB64".to_owned(),
+            V3_REQUIRED.to_owned(),
         ));
-    }
-    let ml_kem_ek = decode_ml_kem_encapsulation_key(request.ml_kem_encapsulation_key.as_deref())?;
-    if ml_kem_ek.is_some() && seal_to.is_none() {
-        return Err(ServiceError::InvalidAttestationRequest(
-            "mlKemEncapsulationKey needs sealToB64".to_owned(),
-        ));
-    }
-    if seal_to.is_none() && state.config.require_sealed_key_release {
-        return Err(ServiceError::InvalidAttestationRequest(
-            "this KMS releases keys sealed only; the request carries no sealToB64. \
-             Upgrade merod."
-                .to_owned(),
-        ));
-    }
+    };
+    let seal_to = super::attest::decode_fixed_b64_32("sealToB64", seal_to)?;
+    let ml_kem_ek = decode_ml_kem_encapsulation_key(ml_kem_ek)?;
 
     let (challenge_nonce, challenge_expires_at) = open_challenge(state, request)?;
 
-    verify_peer_signature_for(
+    verify_peer_signature(
         &request.peer_id,
         &request.peer_public_key_b64,
         &request.signature_b64,
         &request.challenge_id,
         &challenge_nonce,
         &quote_bytes,
-        seal_to.as_ref(),
+        &seal_to,
         request.rollback_node_id,
-        ml_kem_ek.as_deref(),
+        &ml_kem_ek,
     )?;
 
-    // What the quote's report data must carry after the nonce: the peer id
-    // alone for a legacy request, the peer id and the seal key for a sealed
-    // one, the node id too for one that asks for its rollback counter, and
-    // the ML-KEM key, under the v3 domain, for a hybrid one.
-    let binding = match (&seal_to, request.rollback_node_id, &ml_kem_ek) {
-        (Some(seal_to), node, Some(ek)) => {
-            sealed::request_binding_v3(seal_to, ek, &request.peer_id, node)
-        }
-        (Some(seal_to), Some(node), None) => {
-            sealed::request_binding_v2(seal_to, &request.peer_id, node)
-        }
-        (Some(seal_to), None, None) => sealed::request_binding(seal_to, &request.peer_id),
-        (None, ..) => hash_peer_id(&request.peer_id),
-    };
+    // What the quote's report data must carry after the nonce: both seal
+    // keys, the peer id and, for a request that asks for its rollback
+    // counter, the node id.
+    let binding = sealed::request_binding_v3(
+        &seal_to,
+        &ml_kem_ek,
+        &request.peer_id,
+        request.rollback_node_id,
+    );
     let role = verify_and_enforce_attestation(
         &state.config,
         &quote_bytes,
@@ -224,22 +197,9 @@ async fn release_key(
     let key_hex = state.backend.derive_key_hex(&key_path)?;
 
     info!(peer_id = %request.peer_id, %role, "Key derived successfully");
-    let Some(seal_to) = seal_to else {
-        warn!(
-            peer_id = %request.peer_id,
-            "Releasing a key UNSEALED to a merod that predates sealed release"
-        );
-        return Ok(Json(GetKeyResponse {
-            key: Some(key_hex.to_string()),
-            sealed_key_b64: None,
-            seal_nonce_b64: None,
-            ml_kem_ciphertext: None,
-        }));
-    };
     let transport = state.backend.transport_key()?;
     // What a release seals: the key's hex, or with the node's counters a JSON
-    // record (v2). A v3 release seals the same bytes under ML-KEM as well.
-    let mut released_counters = None;
+    // record.
     let plaintext = match counters {
         Some((node, counters)) => {
             let entry = counters.nodes.get(&node).copied();
@@ -258,80 +218,38 @@ async fn release_key(
                 session_id_b64: BASE64.encode(session_id),
                 session_key_hex: &session_key_hex,
             };
-            released_counters = Some((node, counters.epoch, entry.map(|e| e.mark)));
+            info!(
+                peer_id = %request.peer_id,
+                node,
+                epoch = counters.epoch,
+                mark = ?entry.map(|e| e.mark),
+                "Releasing the key with the node's rollback counter"
+            );
             Zeroizing::new(serde_json::to_vec(&record).map_err(|_| {
                 ServiceError::KeyDerivationFailed("serializing the release failed".to_owned())
             })?)
         }
         None => Zeroizing::new(key_hex.as_bytes().to_vec()),
     };
-    if let Some((node, epoch, mark)) = released_counters {
-        info!(
-            peer_id = %request.peer_id,
-            node,
-            epoch,
-            ?mark,
-            "Releasing the key with the node's rollback counter"
-        );
-    }
-    let response = match (&ml_kem_ek, released_counters) {
-        (Some(ek), _) => {
-            let sealed = sealed::seal_v3(
-                &transport,
-                &seal_to,
-                ek,
-                &challenge_nonce,
-                &request.peer_id,
-                &plaintext,
-            )?;
-            info!(peer_id = %request.peer_id, "Sealed the release under X25519 and ML-KEM-1024");
-            GetKeyResponse {
-                key: None,
-                sealed_key_b64: Some(BASE64.encode(sealed.sealed)),
-                seal_nonce_b64: Some(BASE64.encode(sealed.nonce)),
-                ml_kem_ciphertext: Some(BASE64.encode(sealed.ml_kem_ciphertext)),
-            }
-        }
-        (None, Some(_)) => {
-            let (seal_nonce, sealed_record) = sealed::seal_v2(
-                &transport,
-                &seal_to,
-                &challenge_nonce,
-                &request.peer_id,
-                &plaintext,
-            )?;
-            GetKeyResponse {
-                key: None,
-                sealed_key_b64: Some(BASE64.encode(sealed_record)),
-                seal_nonce_b64: Some(BASE64.encode(seal_nonce)),
-                ml_kem_ciphertext: None,
-            }
-        }
-        (None, None) => {
-            let (seal_nonce, sealed_key) = sealed::seal(
-                &transport,
-                &seal_to,
-                &challenge_nonce,
-                &request.peer_id,
-                &key_hex,
-            )?;
-            GetKeyResponse {
-                key: None,
-                sealed_key_b64: Some(BASE64.encode(sealed_key)),
-                seal_nonce_b64: Some(BASE64.encode(seal_nonce)),
-                ml_kem_ciphertext: None,
-            }
-        }
-    };
-    Ok(Json(response))
+    let sealed = sealed::seal_v3(
+        &transport,
+        &seal_to,
+        &ml_kem_ek,
+        &challenge_nonce,
+        &request.peer_id,
+        &plaintext,
+    )?;
+    info!(peer_id = %request.peer_id, "Sealed the release under X25519 and ML-KEM-1024");
+    Ok(Json(GetKeyResponse {
+        sealed_key_b64: BASE64.encode(sealed.sealed),
+        seal_nonce_b64: BASE64.encode(sealed.nonce),
+        ml_kem_ciphertext: BASE64.encode(sealed.ml_kem_ciphertext),
+    }))
 }
 
 /// The request's ML-KEM-1024 encapsulation key, bounded before it is decoded.
 /// Its encoding is checked when it is encapsulated to (`sealed::seal_v3`).
-fn decode_ml_kem_encapsulation_key(value: Option<&str>) -> Result<Option<Vec<u8>>, ServiceError> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
+fn decode_ml_kem_encapsulation_key(value: &str) -> Result<Vec<u8>, ServiceError> {
     if value.len() > MAX_ML_KEM_ENCAPSULATION_KEY_B64_LEN {
         return Err(ServiceError::InvalidAttestationRequest(
             "mlKemEncapsulationKey is longer than an ML-KEM-1024 encapsulation key".to_owned(),
@@ -346,7 +264,7 @@ fn decode_ml_kem_encapsulation_key(value: Option<&str>) -> Result<Option<Vec<u8>
             sealed::ML_KEM_ENCAPSULATION_KEY_LEN
         )));
     }
-    Ok(Some(decoded))
+    Ok(decoded)
 }
 
 /// Verify the TDX attestation quote and enforce measurement policy, returning
@@ -435,14 +353,6 @@ async fn verify_and_enforce_attestation(
     enforce_attestation_policy(config, &verification_result)
 }
 
-/// SHA-256 hash of the peer ID string, used as the `application_data` binding
-/// in the TDX quote so the attestation is tied to a specific node identity.
-pub(crate) fn hash_peer_id(peer_id: &str) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(peer_id.as_bytes());
-    hasher.finalize().into()
-}
-
 /// The nonce and expiry `request`'s challenge was issued with. It is
 /// recomputed from the challenge itself (`stateless_challenge`), so a challenge
 /// any replica of the cluster issued is accepted, and one none of them issued
@@ -499,9 +409,11 @@ pub(crate) fn key_path_for_peer(config: &Config, role: Role, peer_id: &str) -> S
 }
 
 /// Verify that the claimed peer ID owns the supplied public key and that the
-/// signature covers a deterministic payload binding the challenge, quote, and peer ID.
-/// This prevents a node from requesting keys for a different peer ID.
-#[cfg(test)]
+/// signature covers [`signature_payload`], which binds the challenge, the
+/// quote, the peer ID and both seal keys. This prevents a node from requesting
+/// keys for a different peer ID, and anyone without the node's identity key
+/// from changing a seal key.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn verify_peer_signature(
     peer_id: &str,
     peer_public_key_b64: &str,
@@ -509,35 +421,9 @@ pub(crate) fn verify_peer_signature(
     challenge_id: &str,
     challenge_nonce: &[u8; 32],
     quote_bytes: &[u8],
-    seal_to: Option<&[u8; 32]>,
-) -> Result<(), ServiceError> {
-    verify_peer_signature_for(
-        peer_id,
-        peer_public_key_b64,
-        signature_b64,
-        challenge_id,
-        challenge_nonce,
-        quote_bytes,
-        seal_to,
-        None,
-        None,
-    )
-}
-
-/// The peer signature check, for a request that may name a node id
-/// (`rollbackNodeId`) or an ML-KEM key (`mlKemEncapsulationKey`), which the
-/// signed payload then covers too.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn verify_peer_signature_for(
-    peer_id: &str,
-    peer_public_key_b64: &str,
-    signature_b64: &str,
-    challenge_id: &str,
-    challenge_nonce: &[u8; 32],
-    quote_bytes: &[u8],
-    seal_to: Option<&[u8; 32]>,
+    seal_to: &[u8; 32],
     rollback_node_id: Option<u64>,
-    ml_kem_encapsulation_key: Option<&[u8]>,
+    ml_kem_encapsulation_key: &[u8],
 ) -> Result<(), ServiceError> {
     let public_key_bytes = BASE64
         .decode(peer_public_key_b64)
@@ -570,42 +456,20 @@ pub(crate) fn verify_peer_signature_for(
     Ok(())
 }
 
-/// Canonical JSON payload that the node must sign. Includes the challenge ID,
-/// nonce, SHA-256 of the quote (not the quote itself, to keep the payload small),
-/// and the peer ID. Deterministic serialization via `serde_json::to_vec`.
-///
-/// A sealed request also signs `sealToHex`, so the seal key cannot be changed
-/// without the node's identity key, on top of its quote committing to it.
-#[cfg(test)]
-pub(crate) fn build_signature_payload(
-    challenge_id: &str,
-    challenge_nonce: &[u8; 32],
-    quote_bytes: &[u8],
-    peer_id: &str,
-    seal_to: Option<&[u8; 32]>,
-) -> Result<Vec<u8>, ServiceError> {
-    signature_payload(
-        challenge_id,
-        challenge_nonce,
-        quote_bytes,
-        peer_id,
-        seal_to,
-        None,
-        None,
-    )
-}
-
-/// The signed payload; a request naming `rollbackNodeId` signs it too, and
-/// one carrying `mlKemEncapsulationKey` signs its SHA-256
-/// (`mlKemEncapsulationKeySha256Hex`).
+/// Canonical JSON payload that the node must sign: the challenge ID, nonce,
+/// SHA-256 of the quote (not the quote itself, to keep the payload small), the
+/// peer ID, the X25519 seal key (`sealToHex`), the SHA-256 of the ML-KEM-1024
+/// encapsulation key (`mlKemEncapsulationKeySha256Hex`) and, for a request
+/// naming it, `rollbackNodeId`. Deterministic serialization via
+/// `serde_json::to_vec`.
 pub(crate) fn signature_payload(
     challenge_id: &str,
     challenge_nonce: &[u8; 32],
     quote_bytes: &[u8],
     peer_id: &str,
-    seal_to: Option<&[u8; 32]>,
+    seal_to: &[u8; 32],
     rollback_node_id: Option<u64>,
-    ml_kem_encapsulation_key: Option<&[u8]>,
+    ml_kem_encapsulation_key: &[u8],
 ) -> Result<Vec<u8>, ServiceError> {
     let quote_hash = Sha256::digest(quote_bytes);
     let mut payload = serde_json::json!({
@@ -613,17 +477,15 @@ pub(crate) fn signature_payload(
         "challengeNonceHex": hex::encode(challenge_nonce),
         "quoteHashHex": hex::encode(quote_hash),
         "peerId": peer_id,
+        "sealToHex": hex::encode(seal_to),
     });
-    if let Some(seal_to) = seal_to {
-        payload["sealToHex"] = serde_json::Value::String(hex::encode(seal_to));
-    }
+    // Inserted in the order they always were, so the bytes stay the same
+    // should serde_json ever preserve insertion order.
     if let Some(node) = rollback_node_id {
         payload["rollbackNodeId"] = serde_json::Value::from(node);
     }
-    if let Some(ek) = ml_kem_encapsulation_key {
-        payload["mlKemEncapsulationKeySha256Hex"] =
-            serde_json::Value::String(hex::encode(Sha256::digest(ek)));
-    }
+    payload["mlKemEncapsulationKeySha256Hex"] =
+        serde_json::Value::String(hex::encode(Sha256::digest(ml_kem_encapsulation_key)));
     serde_json::to_vec(&payload)
         .map_err(|e| ServiceError::InvalidSignature(format!("failed to serialize payload: {}", e)))
 }

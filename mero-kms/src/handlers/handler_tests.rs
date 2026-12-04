@@ -23,6 +23,15 @@ fn replica(seed: u8) -> Arc<TdxBackend> {
     )))
 }
 
+/// A stand-in ML-KEM-1024 encapsulation key of the right length, for requests
+/// refused before anything is encapsulated to it.
+const ML_KEM_EK: [u8; crate::sealed::ML_KEM_ENCAPSULATION_KEY_LEN] =
+    [0x88; crate::sealed::ML_KEM_ENCAPSULATION_KEY_LEN];
+
+fn ml_kem_ek_b64() -> String {
+    base64::engine::general_purpose::STANDARD.encode(ML_KEM_EK)
+}
+
 fn post_json_request(uri: &str, body: &serde_json::Value) -> Request<Body> {
     Request::builder()
         .uri(uri)
@@ -53,19 +62,6 @@ fn policy_verification_result(nonce_seed: u8) -> calimero_tee_attestation::Verif
         tcb_evaluation_data_number: None,
         quote,
     }
-}
-
-#[test]
-fn test_hash_peer_id() {
-    let peer_id = "12D3KooWAbcdefghijklmnopqrstuvwxyz";
-    let hash = get_key::hash_peer_id(peer_id);
-    assert_eq!(hash.len(), 32);
-
-    let hash2 = get_key::hash_peer_id(peer_id);
-    assert_eq!(hash, hash2);
-
-    let hash3 = get_key::hash_peer_id("12D3KooWDifferentPeerId");
-    assert_ne!(hash, hash3);
 }
 
 #[test]
@@ -304,18 +300,26 @@ fn test_signature_payload_is_deterministic() {
     let quote = b"quote-bytes";
     let peer_id = "12D3KooWAbcdefghijklmnopqrstuvwxyz";
 
-    let payload1 =
-        get_key::build_signature_payload(challenge_id, &nonce, quote, peer_id, None).unwrap();
-    let payload2 =
-        get_key::build_signature_payload(challenge_id, &nonce, quote, peer_id, None).unwrap();
-    assert_eq!(payload1, payload2);
+    let payload = || {
+        get_key::signature_payload(
+            challenge_id,
+            &nonce,
+            quote,
+            peer_id,
+            &[0x10; 32],
+            None,
+            &ML_KEM_EK,
+        )
+        .unwrap()
+    };
+    assert_eq!(payload(), payload());
 }
 
-/// A merod that predates sealing signs the legacy payload. A proxy that adds a
-/// `sealToB64` of its own to such a request, hoping to have the key sealed to
-/// itself, changes the payload the signature must cover and is refused.
+/// A proxy that swaps either seal key of a request, hoping to have the key
+/// sealed to itself, changes the payload the signature must cover and is
+/// refused.
 #[test]
-fn a_seal_key_added_to_a_request_the_node_did_not_sign_is_refused() {
+fn a_seal_key_the_node_did_not_sign_is_refused() {
     let keypair = Keypair::generate_ed25519();
     let peer_id = keypair.public().to_peer_id().to_base58();
     let peer_public_key_b64 =
@@ -324,18 +328,20 @@ fn a_seal_key_added_to_a_request_the_node_did_not_sign_is_refused() {
     let challenge_nonce = [0x7c; 32];
     let quote_bytes = b"quote-bytes-for-seal";
     let signed_seal = [0x10; 32];
-    let payload = get_key::build_signature_payload(
+    let payload = get_key::signature_payload(
         challenge_id,
         &challenge_nonce,
         quote_bytes,
         &peer_id,
-        Some(&signed_seal),
+        &signed_seal,
+        None,
+        &ML_KEM_EK,
     )
     .unwrap();
     let signature_b64 =
         base64::engine::general_purpose::STANDARD.encode(keypair.sign(&payload).unwrap());
 
-    let verify = |seal_to: Option<&[u8; 32]>| {
+    let verify = |seal_to: &[u8; 32], ml_kem_ek: &[u8]| {
         get_key::verify_peer_signature(
             &peer_id,
             &peer_public_key_b64,
@@ -344,15 +350,20 @@ fn a_seal_key_added_to_a_request_the_node_did_not_sign_is_refused() {
             &challenge_nonce,
             quote_bytes,
             seal_to,
+            None,
+            ml_kem_ek,
         )
     };
-    assert!(verify(Some(&signed_seal)).is_ok());
+    assert!(verify(&signed_seal, &ML_KEM_EK).is_ok());
     assert!(matches!(
-        verify(Some(&[0x20; 32])),
+        verify(&[0x20; 32], &ML_KEM_EK),
         Err(ServiceError::InvalidSignature(_))
     ));
     assert!(matches!(
-        verify(None),
+        verify(
+            &signed_seal,
+            &[0x99; crate::sealed::ML_KEM_ENCAPSULATION_KEY_LEN]
+        ),
         Err(ServiceError::InvalidSignature(_))
     ));
 }
@@ -400,26 +411,6 @@ fn test_validate_peer_id_shape_rejects_surrounding_whitespace() {
 }
 
 #[test]
-fn test_get_key_response_debug_redacts_the_key() {
-    let response = get_key::GetKeyResponse {
-        key: Some("00112233445566778899aabbccddeeff".to_owned()),
-        sealed_key_b64: Some("c2VhbGVk".to_owned()),
-        seal_nonce_b64: None,
-        ml_kem_ciphertext: None,
-    };
-    let printed = format!("{response:?}");
-    assert!(
-        !printed.contains("00112233445566778899aabbccddeeff"),
-        "{printed}"
-    );
-    assert!(printed.contains("<redacted>"), "{printed}");
-    assert!(
-        printed.contains("c2VhbGVk"),
-        "ciphertext is not secret: {printed}"
-    );
-}
-
-#[test]
 fn test_resolve_attestation_binding_defaults_to_domain_separator() {
     let binding = attest::resolve_attestation_binding(None).unwrap();
     assert_eq!(binding.len(), 32);
@@ -447,12 +438,14 @@ fn test_verify_peer_signature_accepts_matching_peer_identity() {
     let challenge_id = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4";
     let challenge_nonce = [0x7b; 32];
     let quote_bytes = b"quote-bytes-for-signature";
-    let payload = get_key::build_signature_payload(
+    let payload = get_key::signature_payload(
         challenge_id,
         &challenge_nonce,
         quote_bytes,
         &peer_id,
+        &[0x10; 32],
         None,
+        &ML_KEM_EK,
     )
     .unwrap();
     let signature = keypair.sign(&payload).unwrap();
@@ -465,7 +458,9 @@ fn test_verify_peer_signature_accepts_matching_peer_identity() {
         challenge_id,
         &challenge_nonce,
         quote_bytes,
+        &[0x10; 32],
         None,
+        &ML_KEM_EK,
     );
     assert!(result.is_ok());
 }
@@ -481,12 +476,14 @@ fn test_verify_peer_signature_rejects_spoofed_peer_id() {
     let challenge_id = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d5";
     let challenge_nonce = [0x42; 32];
     let quote_bytes = b"quote-bytes-for-spoof";
-    let payload = get_key::build_signature_payload(
+    let payload = get_key::signature_payload(
         challenge_id,
         &challenge_nonce,
         quote_bytes,
         &claimed_peer_id,
+        &[0x10; 32],
         None,
+        &ML_KEM_EK,
     )
     .unwrap();
     let attacker_signature_b64 =
@@ -499,7 +496,9 @@ fn test_verify_peer_signature_rejects_spoofed_peer_id() {
         challenge_id,
         &challenge_nonce,
         quote_bytes,
+        &[0x10; 32],
         None,
+        &ML_KEM_EK,
     );
     assert!(matches!(result, Err(ServiceError::PeerIdentityMismatch)));
 }
@@ -678,7 +677,8 @@ async fn a_request_that_fails_verification_does_not_spend_its_challenge() {
         "peerId": peer_id,
         "peerPublicKeyB64": bad_public_key_b64,
         "signatureB64": bad_signature_b64,
-        "sealToB64": base64::engine::general_purpose::STANDARD.encode([0x42u8; 32])
+        "sealToB64": base64::engine::general_purpose::STANDARD.encode([0x42u8; 32]),
+        "mlKemEncapsulationKey": ml_kem_ek_b64()
     });
 
     let first = app
@@ -703,37 +703,60 @@ async fn a_request_that_fails_verification_does_not_spend_its_challenge() {
     assert_eq!(second_payload["error"], "invalid_peer_public_key");
 }
 
-/// Sealed release is the default: a request that does not name a key to seal
-/// to (a merod older than 0.11.0-rc.47) is refused, because the key would cross
-/// the wire readable by whatever terminates TLS in front of this service.
+/// This KMS issues `sealed-key/v3` only. A request that cannot take it is
+/// refused before its challenge is opened, with the error that says to upgrade
+/// merod: one without a seal key (a merod older than 0.11.0-rc.47), and one
+/// with an X25519 seal key but no ML-KEM-1024 key (a merod before
+/// 1.0.0-rc.41, which asked for a v1 or, with `rollbackNodeId`, a v2 release).
 #[tokio::test]
-async fn an_unsealed_key_request_is_refused_by_default() {
-    let config = Config::default();
-    assert!(config.require_sealed_key_release);
-    let app = create_router(config, replica(7));
-    let request_body = serde_json::json!({
+async fn a_request_without_sealed_key_v3_is_refused() {
+    let app = create_router(Config::default(), replica(7));
+    let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let base = serde_json::json!({
         "challengeId": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d7",
-        "quoteB64": base64::engine::general_purpose::STANDARD.encode(b"quote"),
+        "quoteB64": b64(b"quote"),
         "peerId": Keypair::generate_ed25519().public().to_peer_id().to_base58(),
         "peerPublicKeyB64": "",
         "signatureB64": ""
     });
+    let with = |fields: serde_json::Value| {
+        let mut body = base.clone();
+        for (name, value) in fields.as_object().unwrap() {
+            body[name] = value.clone();
+        }
+        body
+    };
 
-    let response = app
-        .oneshot(post_json_request("/get-key", &request_body))
-        .await
-        .expect("request should succeed");
+    for (case, body) in [
+        ("unsealed", base.clone()),
+        (
+            "v1",
+            with(serde_json::json!({ "sealToB64": b64(&[0x42; 32]) })),
+        ),
+        (
+            "v2",
+            with(serde_json::json!({ "sealToB64": b64(&[0x42; 32]), "rollbackNodeId": 3 })),
+        ),
+        (
+            "ML-KEM without X25519",
+            with(serde_json::json!({ "mlKemEncapsulationKey": ml_kem_ek_b64() })),
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(post_json_request("/get-key", &body))
+            .await
+            .expect("request should succeed");
 
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let payload = read_json_body(response).await;
-    assert_eq!(payload["error"], "invalid_attestation_request");
-    assert!(
-        payload["details"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("sealed only"),
-        "{payload}"
-    );
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{case}");
+        let payload = read_json_body(response).await;
+        assert_eq!(payload["error"], "invalid_attestation_request", "{case}");
+        assert_eq!(
+            payload["details"],
+            get_key::V3_REQUIRED,
+            "{case}: {payload}"
+        );
+    }
 }
 
 /// Ask `app` for a challenge for `peer_id` and return its token.
@@ -763,7 +786,8 @@ async fn get_key_error(app: &Router, challenge_id: &str, peer_id: &str) -> Strin
         "peerId": peer_id,
         "peerPublicKeyB64": base64::engine::general_purpose::STANDARD.encode(b"not-protobuf"),
         "signatureB64": base64::engine::general_purpose::STANDARD.encode(b"bad-signature"),
-        "sealToB64": base64::engine::general_purpose::STANDARD.encode([0x42u8; 32])
+        "sealToB64": base64::engine::general_purpose::STANDARD.encode([0x42u8; 32]),
+        "mlKemEncapsulationKey": ml_kem_ek_b64()
     });
     let response = app
         .clone()
@@ -833,10 +857,18 @@ async fn a_made_up_challenge_is_refused_first() {
 #[cfg(feature = "mock-attestation")]
 #[tokio::test]
 async fn a_challenge_releases_a_key_once_and_only_a_verified_request_spends_it() {
+    use aws_lc_rs::kem::{DecapsulationKey, ML_KEM_1024};
     use curve25519_dalek::montgomery::MontgomeryPoint;
 
     let keypair = Keypair::generate_ed25519();
     let peer_id = keypair.public().to_peer_id().to_base58();
+    let ml_kem_ek = DecapsulationKey::generate(&ML_KEM_1024)
+        .expect("ML-KEM key")
+        .encapsulation_key()
+        .and_then(|ek| ek.key_bytes())
+        .expect("encapsulation key")
+        .as_ref()
+        .to_vec();
     let config = Config {
         accept_mock_attestation: true,
         max_consumed_challenges: 1,
@@ -866,11 +898,20 @@ async fn a_challenge_releases_a_key_once_and_only_a_verified_request_spends_it()
     let seal_to = MontgomeryPoint::mul_base_clamped([0x33; 32]).0;
     let mut report_data = [0u8; 64];
     report_data[..32].copy_from_slice(&nonce);
-    report_data[32..].copy_from_slice(&crate::sealed::request_binding(&seal_to, &peer_id));
+    report_data[32..].copy_from_slice(&crate::sealed::request_binding_v3(
+        &seal_to, &ml_kem_ek, &peer_id, None,
+    ));
     let quote = calimero_tee_attestation::generate_mock_attestation(report_data).quote_bytes;
-    let payload =
-        get_key::build_signature_payload(&challenge_id, &nonce, &quote, &peer_id, Some(&seal_to))
-            .expect("payload");
+    let payload = get_key::signature_payload(
+        &challenge_id,
+        &nonce,
+        &quote,
+        &peer_id,
+        &seal_to,
+        None,
+        &ml_kem_ek,
+    )
+    .expect("payload");
     let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
     let request = |signature: Vec<u8>| {
         serde_json::json!({
@@ -880,6 +921,7 @@ async fn a_challenge_releases_a_key_once_and_only_a_verified_request_spends_it()
             "peerPublicKeyB64": b64(&keypair.public().encode_protobuf()),
             "signatureB64": b64(&signature),
             "sealToB64": b64(&seal_to),
+            "mlKemEncapsulationKey": b64(&ml_kem_ek),
         })
     };
     let get_key = |body: serde_json::Value| {

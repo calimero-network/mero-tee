@@ -22,8 +22,8 @@
 //! came with a bad signature or quote takes no place either. A captured
 //! request replayed at a *different* replica within the TTL gets past this
 //! check, and gains nothing from it: the response is sealed to the requesting
-//! node's key (`MERO_KMS_REQUIRE_SEALED_KEY_RELEASE`), and the request is
-//! signed by it.
+//! node's keys (`sealed-key/v3`, the only release), and the request is signed
+//! by it.
 
 use std::collections::HashMap;
 use std::sync::Mutex;

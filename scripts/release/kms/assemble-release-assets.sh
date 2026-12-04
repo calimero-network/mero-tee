@@ -150,8 +150,9 @@ for profile in "${profiles[@]}"; do
         default_binding_b64: $default_binding_b64,
         # What the mero-kms of this release reports from /attest to a merod that
         # asks (mero-kms/src/sealed.rs CAPABILITIES). merod refuses a KMS whose
-        # attested list lacks one, so a relay that drops the ask cannot
-        # downgrade the release to X25519 alone; older merods ignore the field.
+        # attested list lacks one. pq/v1 is required by merod 1.0.0-rc.41 and
+        # later whatever this says (this mero-kms issues sealed-key/v3 only);
+        # the field can add requirements, never drop that one.
         required_capabilities: ["rollback/v1", "pq/v1"]
       },
       policy: {

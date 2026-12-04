@@ -137,10 +137,14 @@ enough to change what an official KMS admits. An agent allowlist (mero-kms
 still accepts one; no release bakes one since the agent image was retired) gets
 the same shape checks (`--check`, and the role) but no signature check. `/challenge` and `/get-key` keep today's protocol:
 single-use nonce, a quote bound to the peer ID, a libp2p signature, and sealed
-release. A node that asks for `pq/v1` gets the release sealed under its one-time
-ML-KEM-1024 key as well as X25519 (`sealed-key/v3`, docs "Key release"), so a
-recording of the exchange stays closed after X25519 falls; the release policy
-lists `pq/v1` in `kms.required_capabilities` so a relay cannot strip the ask.
+release. Every release is sealed under the node's one-time ML-KEM-1024 key as
+well as X25519 (`sealed-key/v3`, `pq/v1`, docs "Key release"), so a recording of
+the exchange stays closed after X25519 falls. It is the only release mero-kms
+issues: the X25519-only `sealed-key/v1` and `v2` were deleted in a hard cutover,
+so a relay that strips the ML-KEM key gets a refusal, not a weaker release, and a
+merod before 1.0.0-rc.41 cannot fetch its key. The release policy still lists
+`pq/v1` in `kms.required_capabilities`, which merod enforces on the KMS's attested
+capabilities.
 
 Challenges have to work across replicas behind one URL, so they are
 stateless: `challengeId` carries its own expiry, and `nonce =

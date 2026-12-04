@@ -166,7 +166,8 @@ curl -s -X POST http://localhost:8080/get-key \
     "peerId":      "12D3KooWEyoppNCUx8Yx66oV9fJnriXwCcXwDDUA2kj6vnc6iDEp",
     "peerPublicKeyB64": "<base64 protobuf libp2p public key>",
     "signatureB64":     "<base64 signature over the canonical payload>",
-    "sealToB64":        "<base64 one-time X25519 public key>"
+    "sealToB64":        "<base64 one-time X25519 public key>",
+    "mlKemEncapsulationKey": "<base64 one-time ML-KEM-1024 encapsulation key>"
   }'
 ```
 
@@ -175,10 +176,12 @@ The KMS then, in order: validates the shapes, **redeems the challenge**
 peer signature and public-key ownership, verifies the quote (mock quotes are
 accepted here in dev), enforces the measurement policy (skipped for accepted
 mocks), and finally derives the key by HKDF from the root and seals it to
-`sealToB64`. On success it returns:
+`sealToB64` and `mlKemEncapsulationKey` together (`sealed-key/v3`, the only release;
+a request without both is refused `400 invalid_attestation_request`). On success it
+returns:
 
 ```json
-{ "sealedKeyB64": "<sealed storage key>", "sealNonceB64": "<12-byte nonce>" }
+{ "sealedKeyB64": "<sealed storage key>", "sealNonceB64": "<12-byte nonce>", "mlKemCiphertext": "<ML-KEM-1024 ciphertext>" }
 ```
 
 :::note

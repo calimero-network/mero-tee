@@ -12,7 +12,8 @@ against the hardware, that it is running an approved measurement. This is a two-
 challenge-response: the node first gets a fresh nonce, then presents a TDX quote and a
 signature binding that nonce to its identity. The KMS verifies the quote, enforces the
 [measurement policy](/flows/policy-management/), and only then derives the key from its
-cluster root and returns it sealed to the node. This is the trust plane where **the KMS verifies the node** (see the
+cluster root and returns it sealed to the node under X25519 and ML-KEM-1024 together
+(`sealed-key/v3`, the only release it issues). This is the trust plane where **the KMS verifies the node** (see the
 [trust model](/understand/trust-model/)).
 
 The quote itself is produced as described in [Attestation Flow](/flows/attestation-flow/);
@@ -27,7 +28,7 @@ reaches the replica that served its `/challenge`, and it does not need to.
 | Method · Path | Body | Purpose |
 | --- | --- | --- |
 | `POST /challenge` | `{ peerId }` | Issue a single-use nonce challenge bound to a peer ID. |
-| `POST /get-key` | `{ challengeId, quoteB64, peerId, peerPublicKeyB64, signatureB64, sealToB64 }` | Verify attestation + policy, derive the key and return it sealed. |
+| `POST /get-key` | `{ challengeId, quoteB64, peerId, peerPublicKeyB64, signatureB64, sealToB64, mlKemEncapsulationKey, rollbackNodeId? }` | Verify attestation + policy, derive the key and return it sealed. |
 | `GET /health` | — | Liveness probe, plus `clusterRootReady`. |
 
 ## Round 1 — challenge
@@ -61,8 +62,10 @@ one and answers `503 policy_not_ready`.
 
 ## Round 2 — get-key
 
-The node generates a TDX quote whose `report_data` is `nonce || SHA-256(peer_id)`,
-signs a payload binding the challenge to its key, and calls `/get-key`:
+The node makes two one-time keys, an X25519 key and an ML-KEM-1024 encapsulation
+key, generates a TDX quote whose `report_data` is `nonce || SHA-256("mero-kms/sealed-get-key/v3" ‖ sealTo ‖ mlKemEncapsulationKey ‖ peerId [‖ rollbackNodeId])`,
+signs a payload binding the challenge and both keys to its identity, and calls
+`/get-key`:
 
 ```json
 {
@@ -71,9 +74,14 @@ signs a payload binding the challenge to its key, and calls `/get-key`:
   "peerId": "12D3KooW...",
   "peerPublicKeyB64": "<base64 protobuf libp2p public key>",
   "signatureB64": "<base64 signature over the canonical payload>",
-  "sealToB64": "<base64 one-time X25519 public key>"
+  "sealToB64": "<base64 one-time X25519 public key>",
+  "mlKemEncapsulationKey": "<base64 one-time ML-KEM-1024 encapsulation key, 1568 bytes>"
 }
 ```
+
+A node that keeps rollback counters (core `docs/specs/rollback-protection.md`)
+adds `"rollbackNodeId"`, and the release then seals a JSON record with its counter
+and a session key instead of the key's hex.
 
 The KMS runs a fixed pipeline. The challenge is **checked first** and **redeemed
 last**, just before the key is derived: a made-up challenge costs one MAC, and only a
@@ -81,8 +89,10 @@ request that verified can take a place in the replay set, so a request replayed 
 same replica after a release always fails:
 
 1. **Validate inputs.** Peer-ID shape (base58btc, ≤128 chars) and challenge-ID shape
-   (112 hex chars) are checked; the quote is base64-decoded. Without `sealToB64` the
-   request is refused (`MERO_KMS_REQUIRE_SEALED_KEY_RELEASE`, on in every image).
+   (112 hex chars) are checked; the quote is base64-decoded. A request without
+   `sealToB64` or `mlKemEncapsulationKey` is refused `400 invalid_attestation_request`
+   ("this KMS releases keys sealed under X25519 and ML-KEM-1024 only ... Upgrade merod
+   to 1.0.0-rc.41 or later"): that is every merod before 1.0.0-rc.41.
 
 2. **Root gate.** If the replica does not hold its cluster's root yet, key release is
    refused with `503 policy_not_ready` before anything else — `/get-key` fails closed
@@ -94,14 +104,15 @@ same replica after a release always fails:
 
 4. **Verify the peer signature.** The submitted public key is decoded, confirmed to
    derive to the claimed `peerId`, and used to verify a signature over the canonical
-   JSON payload `{ challengeId, challengeNonceHex, quoteHashHex, peerId }` (the quote is
+   JSON payload `{ challengeId, challengeNonceHex, quoteHashHex, peerId, sealToHex,
+   [rollbackNodeId,] mlKemEncapsulationKeySha256Hex }` (the quote and the ML-KEM key are
    hashed, not embedded). A mismatch yields `peer_identity_mismatch` or
    `invalid_signature`.
 
 5. **Verify the attestation.** The quote is checked cryptographically, and its
    `report_data` must carry the issued nonce in bytes 0–31 and, in bytes 32–63, a
-   binding over the peer ID and the `sealToB64` key (`SHA-256(peerId)` for a legacy
-   unsealed request). A failed nonce check → `401 invalid_challenge`; a failed identity
+   binding over both seal keys and the peer ID (and the node id, when the request names
+   one), under `mero-kms/sealed-get-key/v3`. A failed nonce check → `401 invalid_challenge`; a failed identity
    binding → `peer_id_mismatch`; otherwise `attestation_verification_failed`.
 
 6. **Enforce the measurement policy and infer the role.** The reported TCB status must
@@ -126,30 +137,33 @@ same replica after a release always fails:
    key, whatever peer ID it presents. The derivation is deterministic in those inputs,
    so every replica of the cluster derives the same key.
 
-9. **Return the key, sealed** to the node's one-time `sealToB64` key (AES-GCM under an
-   X25519 agreement with the KMS's root-derived transport key):
+9. **Return the key, sealed** to the node's two one-time keys (see
+   [the sealed release](#the-sealed-release-sealed-keyv3)):
 
    ```json
-   { "sealedKeyB64": "<base64>", "sealNonceB64": "<base64 12-byte nonce>" }
+   { "sealedKeyB64": "<base64>", "sealNonceB64": "<base64 12-byte nonce>", "mlKemCiphertext": "<base64>" }
    ```
 
 ```text
 node ──POST /challenge { peerId }──────────────▶ KMS
 node ◀─{ challengeId, nonceB64, expiresAt }───── KMS
 
-node: build report_data = nonce || binding(peerId, sealTo)
+node: build report_data = nonce || binding(sealTo, mlKemEk, peerId)
 node: quote = TDX quote over report_data
-node: sig   = sign({challengeId, nonceHex, quoteHash, peerId})
+node: sig   = sign({challengeId, nonceHex, quoteHash, peerId, sealTo, H(mlKemEk)})
 
 node ──POST /get-key { challengeId, quoteB64,
                        peerId, peerPublicKeyB64,
-                       signatureB64, sealToB64 }▶ KMS (any replica)
+                       signatureB64, sealToB64,
+                       mlKemEncapsulationKey }▶ KMS (any replica)
                                                  KMS: redeem challenge (tag, expiry, replay set)
                                                  KMS: verify signature -> identity
                                                  KMS: verify quote + nonce + peer bind
                                                  KMS: enforce TCB + MRTD + RTMR0-3
                                                  KMS: key = HKDF(root, path)
-node ◀─{ sealedKeyB64, sealNonceB64 }─────────── KMS
+                                                 KMS: seal under X25519 + ML-KEM-1024
+node ◀─{ sealedKeyB64, sealNonceB64,
+         mlKemCiphertext }────────────────────── KMS
 ```
 
 <SeqDiagram
@@ -164,53 +178,49 @@ node ◀─{ sealedKeyB64, sealNonceB64 }─────────── KMS
     { from: 0, to: 1, label: 'POST /challenge { peerId }', color: '#a5ff11' },
     { from: 1, to: 1, label: 'mint 32-byte nonce; challengeId = nonce‖expiry‖HMAC tag' },
     { from: 1, to: 0, label: '{ challengeId, nonceB64, expiresAt }', color: '#58a6ff' },
-    { from: 0, to: 0, label: 'report_data = nonce || binding(peerId, sealTo)' },
+    { from: 0, to: 0, label: 'report_data = nonce || binding(sealTo, mlKemEk, peerId)' },
     { from: 0, to: 0, label: 'TDX quote over report_data' },
-    { from: 0, to: 0, label: 'sign { challengeId, nonceHex, quoteHash, peerId }' },
-    { from: 0, to: 1, label: 'POST /get-key { quoteB64, peerId, pubKey, sig, sealTo }', color: '#a5ff11' },
+    { from: 0, to: 0, label: 'sign { challengeId, nonceHex, quoteHash, peerId, sealTo, H(mlKemEk) }' },
+    { from: 0, to: 1, label: 'POST /get-key { quoteB64, peerId, pubKey, sig, sealTo, mlKemEk }', color: '#a5ff11' },
     { from: 1, to: 1, label: 'redeem challenge (tag, expiry, replay set)' },
     { from: 1, to: 1, label: 'verify peer signature → identity' },
     { from: 1, to: 1, label: 'verify quote + nonce + peer binding' },
     { from: 1, to: 1, label: 'enforce TCB + MRTD + RTMR0-3 policy' },
     { from: 1, to: 2, label: 'HKDF(root, namespace/profile/peerId)', color: '#a371f7' },
     { from: 2, to: 1, label: 'derived key', color: '#a371f7', dashed: true },
-    { from: 1, to: 0, label: '{ sealedKeyB64, sealNonceB64 }', color: '#3fb950' },
+    { from: 1, to: 0, label: '{ sealedKeyB64, sealNonceB64, mlKemCiphertext }', color: '#3fb950' },
     { type: 'divider', label: 'storage key released only on fresh quote + matching measurement policy' },
   ]}
 />
 
-### Post-quantum release (`pq/v1`)
+### The sealed release (`sealed-key/v3`)
 
-Whoever records the exchange above and later breaks X25519 (with a quantum
-computer) could open the sealed key, even though nobody in the middle can read it
-today. So the release is also sealed under ML-KEM-1024 (FIPS 203), the format of
-core's `docs/design/post-quantum.md` section 3:
+The key never crosses the wire readable: TLS ends wherever the node's `kms-url`
+points, so the release is sealed TD to TD. And since whoever records the exchange
+could open an X25519-only seal once X25519 falls to a quantum computer, it is
+sealed under ML-KEM-1024 (FIPS 203) as well, the format of core's
+`docs/design/post-quantum.md` section 3:
 
-- **Ask.** The node adds `"acceptCapabilities": ["pq/v1"]` to its `/attest`
-  request; this KMS then reports `["rollback/v1", "pq/v1"]` and its quote commits
-  to that list. Without the field it reports `["rollback/v1"]` as before, so a
-  merod that predates `pq/v1` is never shown a list it refuses.
-- **Request.** The node adds a one-time ML-KEM-1024 encapsulation key,
-  `mlKemEncapsulationKey` (base64, 1568 bytes). Its quote binds
-  `SHA-256("mero-kms/sealed-get-key/v3" ‖ sealTo ‖ mlKemEncapsulationKey ‖ peerId
-  [‖ rollbackNodeId])` and its signed payload adds
-  `mlKemEncapsulationKeySha256Hex`.
-- **Seal.** The KMS encapsulates to that key, `(ct, ss)`, and seals what a v1 or
-  v2 release would (the key's hex, or the record with the rollback counters)
-  under `HKDF-SHA256(salt = nonce, ikm = X25519 secret ‖ ss, info =
-  "mero-kms/sealed-key/v3" ‖ transport key ‖ sealTo ‖ SHA-256(ek) ‖ SHA-256(ct) ‖
-  peerId)`, answering `mlKemCiphertext` (base64) beside `sealedKeyB64` and
-  `sealNonceB64`. The release stays closed while either X25519 or ML-KEM holds.
-- **Downgrade.** A relay can drop `acceptCapabilities`, and the KMS's genuine
-  quote then commits to `["rollback/v1"]`. The release policy therefore names
-  `kms.required_capabilities: ["rollback/v1", "pq/v1"]`, and a merod that reads
-  it refuses a KMS whose attested list lacks one.
-
-| Node | KMS | Release |
-| --- | --- | --- |
-| predates `pq/v1` | has it | v1/v2 as before (`pq/v1` not reported, the policy field ignored) |
-| has `pq/v1` | predates it | v1/v2 as before (an older policy names no requirement) |
-| has `pq/v1` | has it | v3 |
+- **Attest.** The node asks `/attest` for the KMS's transport key and capabilities,
+  with `"acceptCapabilities": ["pq/v1"]`; the KMS reports
+  `["rollback/v1", "pq/v1"]` and its quote commits to the transport key and that
+  list.
+- **Request.** The node sends its one-time X25519 key `sealToB64` and its one-time
+  ML-KEM-1024 encapsulation key `mlKemEncapsulationKey`; its quote and its
+  signature commit to both (Round 2 above).
+- **Seal.** The KMS encapsulates to the ML-KEM key, `(ct, ss)`, and seals the key's
+  hex (or the record with the rollback counters) with AES-256-GCM, the peer id as
+  associated data, under `HKDF-SHA256(salt = nonce, ikm = X25519(transport key,
+  sealTo) ‖ ss, info = "mero-kms/sealed-key/v3" ‖ transport key ‖ sealTo ‖
+  SHA-256(ek) ‖ SHA-256(ct) ‖ peerId)`, answering `mlKemCiphertext` beside
+  `sealedKeyB64` and `sealNonceB64`. The release stays closed while either X25519
+  or ML-KEM holds.
+- **No downgrade.** This is the only release mero-kms issues. The X25519-only
+  releases (`sealed-key/v1`, and `v2` with the rollback counters) and the unsealed
+  one were deleted in a hard cutover, so a relay that strips the ML-KEM key gets a
+  refusal, never a weaker release. A merod before 1.0.0-rc.41 cannot fetch its key
+  from this mero-kms; and merod 1.0.0-rc.41 and later accept nothing but a v3
+  release, refusing a KMS whose attested list lacks `pq/v1`.
 
 ## Security properties
 
@@ -222,8 +232,8 @@ core's `docs/design/post-quantum.md` section 3:
 - **Freshness.** The nonce lives in the quote's `report_data`, proving the quote was
   generated for this specific challenge; stale challenges are TTL-pruned.
 - **Identity binding.** The signature ties the request to a key that provably owns the
-  `peerId`, and the quote's second `report_data` half re-binds `SHA-256(peerId)` — a
-  quote cannot be replayed for a different node.
+  `peerId`, and the quote's second `report_data` half re-binds the peer ID with both
+  seal keys — a quote cannot be replayed for a different node or different keys.
 - **Deterministic keys.** Because derivation is a pure function of the cluster root,
   namespace, profile, and peer ID, a node receives the same key from any replica of its
   release's cluster — and a different one from any other cluster.
