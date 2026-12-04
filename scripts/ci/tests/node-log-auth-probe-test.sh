@@ -317,7 +317,7 @@ run_vm_probe() {
     OUT_DIR="${SB}/vm-out" PROVISION_MODE=skip "$@" bash "${script}") > "${SB}/vm.out" 2>&1 || true
   grep -m1 '^compute instances create ' "${SB}/vm-calls" || true
 }
-probe="scripts/release/kms/run-cluster-probe.sh|kms-bootstrap=true"
+probe="scripts/release/kms/run-cluster-probe.sh|kms-bootstrap=true,kms-peers=http://probe-debug-1-1-b1.z.c.p.internal:8080"
 script="${REPO_ROOT}/${probe%%|*}" base="${probe#*|}"
 create="$(run_vm_probe "${script}")"
 [[ "${create}" == *"--metadata ${base} "* ]] \

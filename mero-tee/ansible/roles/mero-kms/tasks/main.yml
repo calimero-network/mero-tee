@@ -9,6 +9,19 @@
       - kms_node_policy_file | length > 0
     fail_msg: "Pass -e mero_kms_binary=... and -e kms_node_policy_file=... to build a KMS image."
 
+# merod relies on rollback/v1 being a counter a majority of the cluster holds.
+# One replica would keep a counter per VM behind the KMS URL, which a host
+# defeats by restoring an old disk and pointing the node at a replica that
+# missed the later raises. mero-kms refuses it at startup too; this fails the
+# build instead of the first boot.
+- name: Require replicated rollback counters
+  assert:
+    that:
+      - kms_replicas | int >= 1
+      - kms_replicas | int <= 15
+      - lockdown_profile != 'locked-read-only' or kms_replicas | int >= 3
+    fail_msg: "kms_replicas={{ kms_replicas }}: a locked-read-only KMS needs 3 to 15 replicas, so its rollback counters are held by a majority."
+
 - name: Read the node allowlist this KMS serves
   set_fact:
     kms_node_policy: "{{ lookup('file', kms_node_policy_file) | from_json }}"

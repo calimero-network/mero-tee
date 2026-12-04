@@ -137,7 +137,8 @@ replicas; quotes come from configfs-tsm.
 | Variable | Type / Default | Meaning |
 | --- | --- | --- |
 | `MERO_KMS_BOOTSTRAP` | bool — `false` | Generate the cluster's root instead of joining. Set on exactly one replica, once, when the cluster is created. From `kms-bootstrap` metadata. |
-| `MERO_KMS_PEERS` | CSV — *(empty)* | Base URLs of replicas to join from (`http://10.0.0.5:8080`). Untrusted: a wrong address only fails a join. A replica without `MERO_KMS_BOOTSTRAP` needs at least one. From `kms-peers` metadata. |
+| `MERO_KMS_PEERS` | CSV — *(empty)* | Base URLs of the other replicas (`http://10.0.0.5:8080`): to join from, and to replicate rollback counters to. A replica without `MERO_KMS_BOOTSTRAP` needs at least one; with `MERO_KMS_REPLICAS` above 1, every replica does. From `kms-peers` metadata, so untrusted: a wrong address fails a join or leaves counters without a majority. |
+| `MERO_KMS_REPLICAS` | usize — `1` | Replicas in the cluster; a rollback counter is acknowledged once a majority hold it. Baked into `kms.env` (the role's `kms_replicas`, 5). A `locked-read-only` KMS refuses to start with fewer than 3. |
 | `MERO_KMS_JOIN_RETRY_SECS` | u64 — `10` | Pause between rounds of join attempts. |
 
 A replica refuses to start in a debug TD, or when RTMR3 was never extended. It
@@ -172,7 +173,7 @@ read is validated.
 | Key | Meaning |
 | --- | --- |
 | `kms-bootstrap` | `true` on exactly one replica, the first of a new cluster, which generates the root. Anything other than `true`, `false` or empty stops the boot. Clear it (`false`) once the cluster has formed. |
-| `kms-peers` | Comma-separated base URLs (`http[s]://host[:port]`) of replicas to join from. Required unless `kms-bootstrap=true`. |
+| `kms-peers` | Comma-separated base URLs (`http[s]://host[:port]`) of the other replicas. Required on every replica, the bootstrap one included, when the image counts more than one replica (every released image does). |
 | `logs-endpoint` | Optional. VictoriaLogs ingest URL, `https://` except on a `debug` or `debug-read-only` image. vector ships the journal of `mero-kms-init`, `mero-kms`, `vector` and `vmagent` there, labelled `instance_name="mero-kms"`. |
 | `metrics-endpoint` | Optional. Remote-write URL, `https://` except on a `debug` or `debug-read-only` image. vmagent ships node_exporter host metrics there, labelled `instance_type="mero-kms"` and `instance_profile`. Both listen on loopback only. |
 | `observability-token` | Optional. Bearer token both shippers present. Read at boot only: rotating it means replacing the replicas, one at a time. |

@@ -34,7 +34,7 @@
 //! | `MERO_KMS_BOOTSTRAP` | `bool` | `false` | Generate the cluster's root instead of joining. Set on exactly one replica, once |
 //! | `MERO_KMS_PEERS` | `CSV` | *(empty)* | Base URLs of replicas to join from. Untrusted: a wrong one only fails a join. Required unless `MERO_KMS_BOOTSTRAP=true` |
 //! | `MERO_KMS_JOIN_RETRY_SECS` | `u64` | `10` | Pause between rounds of join attempts (and of counter syncs) |
-//! | `MERO_KMS_REPLICAS` | `usize` | `1` | Replicas in the cluster; a rollback counter needs a majority of them. Bake it into `kms.env`. More than 1 needs `MERO_KMS_PEERS` (the other replicas) on every replica |
+//! | `MERO_KMS_REPLICAS` | `usize` | `1` | Replicas in the cluster; a rollback counter needs a majority of them. Bake it into `kms.env`. More than 1 needs `MERO_KMS_PEERS` (the other replicas) on every replica. `locked-read-only` refuses to start below `MIN_LOCKED_REPLICAS` (3) |
 
 pub mod env;
 
@@ -47,6 +47,16 @@ use crate::policy::{validate_policy_requirements, AttestationPolicy, PolicyEntry
 use self::env::{parse_bool_env, parse_csv_env, parse_measurement_list_env, read_env_utf8};
 
 const KNOWN_PROFILES: [&str; 3] = ["debug", "debug-read-only", "locked-read-only"];
+
+/// Fewest replicas a `locked-read-only` KMS keeps rollback counters over.
+///
+/// merod trusts `rollback/v1` to be a counter a majority of the cluster holds
+/// (see `counters`). With one replica each VM behind the KMS URL keeps a
+/// counter of its own, so a node restarted on an old copy of its disk is
+/// accepted by any replica that missed the later raises. Two replicas would
+/// replicate but lose every write when either is gone. Only the debug
+/// profiles, which never hold real data, may run with fewer.
+pub(crate) const MIN_LOCKED_REPLICAS: usize = 3;
 const IMAGE_PROFILE_PATH: &str = "/etc/mero-kms/image-profile";
 
 /// Configuration for the key releaser service.
@@ -168,6 +178,7 @@ impl Config {
             parse_bool_env("MERO_KMS_REQUIRE_SEALED_KEY_RELEASE", true)?;
         let (kms_bootstrap, cluster_peers, join_retry_secs) = cluster_from_env()?;
         let replicas = replicas_from_env(&cluster_peers)?;
+        require_replicated_counters(&kms_profile, replicas)?;
 
         let mut attestation_policy = load_policy_from_env()?;
         attestation_policy.enforce_measurement_policy =
@@ -217,6 +228,20 @@ fn replicas_from_env(cluster_peers: &[String]) -> EyreResult<usize> {
         bail!("MERO_KMS_REPLICAS={replicas} needs the other replicas in MERO_KMS_PEERS");
     }
     Ok(replicas)
+}
+
+/// Refuse a `locked-read-only` KMS whose rollback counters would not be
+/// replicated across a majority of at least `MIN_LOCKED_REPLICAS` replicas: it
+/// would advertise `rollback/v1` while each replica answered alone.
+fn require_replicated_counters(kms_profile: &str, replicas: usize) -> EyreResult<()> {
+    if kms_profile == "locked-read-only" && replicas < MIN_LOCKED_REPLICAS {
+        bail!(
+            "MERO_KMS_REPLICAS={replicas} on a locked-read-only KMS: rollback counters \
+             would not be replicated (each replica would answer alone). Bake \
+             MERO_KMS_REPLICAS={MIN_LOCKED_REPLICAS} or more into kms.env"
+        );
+    }
+    Ok(())
 }
 
 /// Read the cluster settings. A replica with neither bootstrap nor peers could
@@ -524,6 +549,12 @@ mod tests {
         let measurement = valid_measurement_hex();
         vec![
             ("MERO_KMS_BOOTSTRAP", "true".to_string()),
+            ("MERO_KMS_REPLICAS", "5".to_string()),
+            (
+                "MERO_KMS_PEERS",
+                "http://kms-b:8080,http://kms-c:8080,http://kms-d:8080,http://kms-e:8080"
+                    .to_string(),
+            ),
             ("ALLOWED_TCB_STATUSES", "uptodate".to_string()),
             ("ALLOWED_MRTD", measurement.clone()),
             ("ALLOWED_RTMR0", measurement.clone()),
@@ -711,13 +742,84 @@ mod tests {
         let _lock = env_lock().lock().expect("env lock");
         let overrides = valid_env_policy_overrides()
             .into_iter()
-            .filter(|(key, _)| *key != "MERO_KMS_BOOTSTRAP")
+            .filter(|(key, _)| !matches!(*key, "MERO_KMS_BOOTSTRAP" | "MERO_KMS_PEERS"))
             .collect();
         let _guard = apply_string_overrides(overrides);
 
         let err = Config::from_env_with_image_profile_path("/tmp/nonexistent-kms-profile")
             .expect_err("a replica that can never get a root should refuse startup");
         assert!(err.to_string().contains("MERO_KMS_PEERS"), "{err}");
+    }
+
+    /// The shipped image's case: a locked KMS whose counters a majority holds.
+    #[test]
+    fn from_env_takes_a_locked_kms_with_replicated_counters() {
+        let _lock = env_lock().lock().expect("env lock");
+        let _guard = apply_string_overrides(valid_env_policy_overrides());
+        let config = Config::from_env_with_image_profile_path("/tmp/nonexistent-kms-profile")
+            .expect("five replicas with peers should load");
+        assert_eq!(config.kms_profile, "locked-read-only");
+        assert_eq!(config.replicas, 5);
+        assert_eq!(config.cluster_peers.len(), 4);
+    }
+
+    /// A locked KMS with `MERO_KMS_REPLICAS` unset (the default, 1) or below
+    /// `MIN_LOCKED_REPLICAS` would advertise `rollback/v1` while each replica
+    /// kept a counter of its own: it refuses to start.
+    #[test]
+    fn from_env_refuses_a_locked_kms_whose_counters_are_not_replicated() {
+        let _lock = env_lock().lock().expect("env lock");
+        for replicas in [None, Some("1"), Some("2")] {
+            let overrides = valid_env_policy_overrides()
+                .into_iter()
+                .filter(|(key, _)| *key != "MERO_KMS_REPLICAS")
+                .chain(replicas.map(|r| ("MERO_KMS_REPLICAS", r.to_string())))
+                .collect();
+            let _guard = apply_string_overrides(overrides);
+
+            let err = Config::from_env_with_image_profile_path("/tmp/nonexistent-kms-profile")
+                .expect_err("a locked KMS with per-replica counters should refuse startup");
+            assert!(
+                err.to_string()
+                    .contains("rollback counters would not be replicated"),
+                "MERO_KMS_REPLICAS={replicas:?}: {err}"
+            );
+        }
+    }
+
+    /// The pinned image profile decides, not the environment alone: a locked
+    /// image cannot be talked into one replica by naming another profile.
+    #[test]
+    fn from_env_refuses_one_replica_on_a_pinned_locked_image() {
+        let _lock = env_lock().lock().expect("env lock");
+        let pinned = TempProfileFile::new("locked-read-only\n");
+        let overrides = valid_env_policy_overrides()
+            .into_iter()
+            .filter(|(key, _)| *key != "MERO_KMS_REPLICAS")
+            .collect();
+        let _guard = apply_string_overrides(overrides);
+        let err = Config::from_env_with_image_profile_path(pinned.as_str())
+            .expect_err("a pinned locked image with one replica should refuse startup");
+        assert!(
+            err.to_string()
+                .contains("rollback counters would not be replicated"),
+            "{err}"
+        );
+    }
+
+    /// The debug profiles never hold real data and may run one replica.
+    #[test]
+    fn from_env_lets_a_debug_kms_run_one_replica() {
+        let _lock = env_lock().lock().expect("env lock");
+        let overrides = valid_env_policy_overrides()
+            .into_iter()
+            .filter(|(key, _)| !matches!(*key, "MERO_KMS_REPLICAS" | "MERO_KMS_PEERS"))
+            .chain([("MERO_KMS_PROFILE", "debug".to_string())])
+            .collect();
+        let _guard = apply_string_overrides(overrides);
+        let config = Config::from_env_with_image_profile_path("/tmp/nonexistent-kms-profile")
+            .expect("a debug KMS may keep counters alone");
+        assert_eq!(config.replicas, 1);
     }
 
     #[test]
