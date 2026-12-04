@@ -232,14 +232,36 @@ later); with an older one nothing answers and the step times out, printing the
 serial console. The staging probe collects the same way.
 :::
 
-**Dispatching from a branch builds and measures, and publishes nothing.**
-Publishing runs only on `master`. Off `master`, images are named
-`…-<version>-d<run number>-<attempt>` in a separate `merotee-ubuntu-questing-<profile>-dev`
-family (`release-image-name.sh`). Such a build never replaces an existing image,
-and the image is deleted at the end of the run.
-mdma's dispatcher resolves images by exact name and exact family, so it never
-boots a branch image. Before this, a branch dispatch at the current
-`imageVersion` replaced the released image of the same name.
+**Dispatching from a branch does nothing.** Every job of Release mero-tee that
+holds GCP or release credentials runs only from `master`
+(`resolve-release-gate.sh` and the jobs' `if:`) and under the `release`
+environment. Build a branch's images with
+[`node-image-mkosi.yaml`](#branch-builds--node-image-mkosiyaml) instead. The
+`-d<run number>-<attempt>` suffix and `-dev` family (`release-image-name.sh`)
+stay as a second guard: an image built off `master` can never replace a
+released one or be booted by mdma.
+
+### Release credentials
+
+The `if: github.ref == 'refs/heads/master'` guards are in the workflow file, which
+a branch can rewrite, so they only make an honest dispatch fail early. What
+keeps the credentials from a branch is outside the repository:
+
+- **Environments.** The jobs that use GCP or release credentials run under
+  `environment: release` (both release workflows) or `environment: gcp-dev`
+  (`node-image-mkosi.yaml`, `node-image-gcp-staging-probe.yaml`,
+  `uki-tdx-probe.yaml`). `release` admits only `master` (deployment branch
+  rule) and needs a reviewer; the secrets `GCP_WORKLOAD_IDENTITY_PROVIDER`,
+  `GCP_PACKER_SERVICE_ACCOUNT_EMAIL`, `RELEASE_TOKEN` (or `GHCR_PUSH_TOKEN`) and
+  `ITA_API_KEY` live in it, not at repository level. `gcp-dev` holds its own
+  provider and service account, scoped to a project with no released images,
+  KMS replicas or production nodes, and also needs a reviewer; its branch rule
+  must admit the `mero-tee-v*` tags, from which the post-release e2e dispatches
+  the staging probe.
+- **Workload identity only.** There is no service-account key fallback. The
+  release provider's attribute condition admits only this repository's
+  `release` environment on `master`:
+  `assertion.repository == 'calimero-network/mero-tee' && assertion.ref == 'refs/heads/master' && assertion.environment == 'release'`.
 
 ## Branch builds — `node-image-mkosi.yaml`
 

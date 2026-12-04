@@ -42,7 +42,9 @@ env:
   CI_LOG_VERBOSITY: ${{ github.event_name == 'workflow_dispatch' && inputs.log_verbosity || 'compact' }}
   # Off master, images are named apart and put in a "-dev" family, so a branch
   # build can neither replace a released image nor be booted by mdma. See
-  # scripts/release/mkosi/release-image-name.sh.
+  # scripts/release/mkosi/release-image-name.sh. The release jobs now run from
+  # master only (branch images are built by node-image-mkosi.yaml), so this is
+  # empty in every run that builds; it stays as a second guard.
   # Short on purpose: GCP image names stop at 63 characters, and the longest
   # released name is 53.
   IMAGE_SUFFIX: ${{ github.ref != 'refs/heads/master' && format('-d{0}-{1}', github.run_number, github.run_attempt) || '' }}
@@ -132,8 +134,11 @@ jobs:
   profile_pipeline:
     name: Build and attest (${{ matrix.profile }})
     runs-on: ubuntu-24.04
+    environment: release
     needs: [preflight]
-    if: ${{ needs.preflight.outputs.run_pipeline == 'true' }}
+    # Releases only from master, under the protected `release` environment that
+    # holds the GCP and release credentials.
+    if: ${{ needs.preflight.outputs.run_pipeline == 'true' && github.ref == 'refs/heads/master' }}
     env:
       GATED_MEROD_VERSION: ${{ needs.preflight.outputs.latest_merod_version }}
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -162,13 +167,10 @@ jobs:
         env:
           WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           WIF_SERVICE_ACCOUNT: ${{ secrets.GCP_PACKER_SERVICE_ACCOUNT_EMAIL }}
-          SA_KEY: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
         run: |
           mode="none"
           if [[ -n "${WIF_PROVIDER}" && -n "${WIF_SERVICE_ACCOUNT}" ]]; then
             mode="wif"
-          elif [[ -n "${SA_KEY}" ]]; then
-            mode="key"
           fi
 
           echo "mode=${mode}" >> "${GITHUB_OUTPUT}"
@@ -177,11 +179,7 @@ jobs:
       - name: Require GCP auth
         if: ${{ steps.auth_mode.outputs.mode == 'none' }}
         run: |
-          echo "Missing GCP auth configuration."
-          echo "Set either:"
-          echo "  - GCP_WORKLOAD_IDENTITY_PROVIDER + GCP_PACKER_SERVICE_ACCOUNT_EMAIL"
-          echo "or:"
-          echo "  - GCP_SERVICE_ACCOUNT_KEY"
+          echo "::error::Missing GCP auth: set GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_PACKER_SERVICE_ACCOUNT_EMAIL in the release environment (workload identity only; there is no service-account key fallback)."
           exit 1
 
       # The image is built with mkosi (mero-tee/mkosi-image, mdma#480): from the
@@ -201,14 +199,6 @@ jobs:
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_PACKER_SERVICE_ACCOUNT_EMAIL }}
-          create_credentials_file: true
-          export_environment_variables: true
-
-      - name: Authenticate to GCP via service account key
-        if: ${{ steps.auth_mode.outputs.mode == 'key' }}
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-        with:
-          credentials_json: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
           create_credentials_file: true
           export_environment_variables: true
 
@@ -948,6 +938,7 @@ jobs:
   cleanup_attestation_resources:
     name: Cleanup attestation resources
     runs-on: ubuntu-latest
+    environment: release
     needs: [preflight, profile_pipeline]
     if: ${{ always() && needs.preflight.outputs.run_pipeline == 'true' && github.ref == 'refs/heads/master' }}
     permissions:
@@ -962,13 +953,10 @@ jobs:
         env:
           WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           WIF_SERVICE_ACCOUNT: ${{ secrets.GCP_PACKER_SERVICE_ACCOUNT_EMAIL }}
-          SA_KEY: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
         run: |
           mode="none"
           if [[ -n "${WIF_PROVIDER}" && -n "${WIF_SERVICE_ACCOUNT}" ]]; then
             mode="wif"
-          elif [[ -n "${SA_KEY}" ]]; then
-            mode="key"
           fi
           echo "mode=${mode}" >> "${GITHUB_OUTPUT}"
 
@@ -987,14 +975,6 @@ jobs:
           create_credentials_file: true
           export_environment_variables: true
 
-      - name: Authenticate to GCP via service account key
-        if: ${{ steps.auth_mode.outputs.mode == 'key' }}
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-        with:
-          credentials_json: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
-          create_credentials_file: true
-          export_environment_variables: true
-
       - name: Setup gcloud
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
@@ -1004,6 +984,7 @@ jobs:
   publish_mrtds:
     name: Publish profile MRTDs
     runs-on: ubuntu-latest
+    environment: release
     needs: [preflight, profile_pipeline, cleanup_attestation_resources]
     if: ${{ needs.preflight.outputs.run_pipeline == 'true' && github.ref == 'refs/heads/master' }}
     permissions:

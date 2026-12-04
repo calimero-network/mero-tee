@@ -202,6 +202,7 @@ jobs:
   probe:
     name: Deploy node image + attest
     runs-on: ubuntu-latest
+    environment: gcp-dev
     timeout-minutes: 75
     env:
       # Defaults align with Calimero Cloud MDMA; override via repo Variables.
@@ -226,7 +227,6 @@ jobs:
         env:
           WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           WIF_SERVICE_ACCOUNT: ${{ secrets.GCP_PACKER_SERVICE_ACCOUNT_EMAIL }}
-          SA_KEY: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
         run: |
           set -euo pipefail
           python3 -m py_compile scripts/attestation/shared/verify_tdx_quote_ita.py scripts/attestation/shared/extract_tdx_policy_candidates.py
@@ -234,8 +234,8 @@ jobs:
             echo "::error::ITA_API_KEY is required for release-grade node attestation verification."
             exit 1
           fi
-          if [[ ( -z "${WIF_PROVIDER}" || -z "${WIF_SERVICE_ACCOUNT}" ) && -z "${SA_KEY}" ]]; then
-            echo "::error::Missing GCP auth. Configure workload identity or service account key secrets."
+          if [[ -z "${WIF_PROVIDER}" || -z "${WIF_SERVICE_ACCOUNT}" ]]; then
+            echo "::error::Missing GCP auth: set GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_PACKER_SERVICE_ACCOUNT_EMAIL in the gcp-dev environment (workload identity only)."
             exit 1
           fi
 
@@ -244,13 +244,13 @@ jobs:
         env:
           WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           WIF_SERVICE_ACCOUNT: ${{ secrets.GCP_PACKER_SERVICE_ACCOUNT_EMAIL }}
-          SA_KEY: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
         run: |
-          mode="key"
-          if [[ -n "${WIF_PROVIDER}" && -n "${WIF_SERVICE_ACCOUNT}" ]]; then
-            mode="wif"
+          # Workload identity only: there is no service-account key fallback.
+          if [[ -z "${WIF_PROVIDER}" || -z "${WIF_SERVICE_ACCOUNT}" ]]; then
+            echo "::error::Set GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_PACKER_SERVICE_ACCOUNT_EMAIL in this job's environment."
+            exit 1
           fi
-          echo "mode=${mode}" >> "${GITHUB_OUTPUT}"
+          echo "mode=wif" >> "${GITHUB_OUTPUT}"
 
       - name: Authenticate to GCP via workload identity
         if: ${{ steps.auth_mode.outputs.mode == 'wif' }}
@@ -258,14 +258,6 @@ jobs:
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_PACKER_SERVICE_ACCOUNT_EMAIL }}
-          create_credentials_file: true
-          export_environment_variables: true
-
-      - name: Authenticate to GCP via service account key
-        if: ${{ steps.auth_mode.outputs.mode != 'wif' }}
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-        with:
-          credentials_json: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
           create_credentials_file: true
           export_environment_variables: true
 

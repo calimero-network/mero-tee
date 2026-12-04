@@ -91,6 +91,7 @@ jobs:
   build:
     name: Build the image and compute RTMR1 and RTMR2
     runs-on: ubuntu-24.04
+    environment: gcp-dev
     timeout-minutes: 60
     permissions:
       contents: read
@@ -197,11 +198,12 @@ jobs:
           WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           WIF_SERVICE_ACCOUNT: ${{ secrets.GCP_PACKER_SERVICE_ACCOUNT_EMAIL }}
         run: |
-          mode="key"
-          if [[ -n "${WIF_PROVIDER}" && -n "${WIF_SERVICE_ACCOUNT}" ]]; then
-            mode="wif"
+          # Workload identity only: there is no service-account key fallback.
+          if [[ -z "${WIF_PROVIDER}" || -z "${WIF_SERVICE_ACCOUNT}" ]]; then
+            echo "::error::Set GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_PACKER_SERVICE_ACCOUNT_EMAIL in this job's environment."
+            exit 1
           fi
-          echo "mode=${mode}" >> "${GITHUB_OUTPUT}"
+          echo "mode=wif" >> "${GITHUB_OUTPUT}"
 
       - name: Authenticate to GCP via workload identity
         if: ${{ steps.auth_mode.outputs.mode == 'wif' }}
@@ -209,14 +211,6 @@ jobs:
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_PACKER_SERVICE_ACCOUNT_EMAIL }}
-          create_credentials_file: true
-          export_environment_variables: true
-
-      - name: Authenticate to GCP via service account key
-        if: ${{ steps.auth_mode.outputs.mode != 'wif' }}
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-        with:
-          credentials_json: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
           create_credentials_file: true
           export_environment_variables: true
 
@@ -266,10 +260,12 @@ jobs:
     needs: build
     if: ${{ inputs.role != 'node' }}
     runs-on: ubuntu-24.04
+    environment: gcp-dev
     # An inference VM with a model downloads and loads it first.
     timeout-minutes: ${{ inputs.role == 'inference' && 150 || 60 }}
     permissions:
       contents: read
+      id-token: write
     env:
       IMAGE: ${{ needs.build.outputs.image }}
       IMAGE_PROJECT: ${{ needs.build.outputs.project }}
@@ -290,11 +286,12 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The same credentials the TDX image probes boot their VMs with.
-      - name: Authenticate to GCP via service account key
+      # Workload identity, as the other jobs: there is no service-account key.
+      - name: Authenticate to GCP via workload identity
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
-          credentials_json: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_PACKER_SERVICE_ACCOUNT_EMAIL }}
           create_credentials_file: true
           export_environment_variables: true
 
@@ -384,6 +381,7 @@ jobs:
     needs: [build, probe, probe-tdx]
     if: ${{ always() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
+    environment: gcp-dev
     timeout-minutes: 15
     permissions:
       contents: read
@@ -447,11 +445,12 @@ jobs:
           WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           WIF_SERVICE_ACCOUNT: ${{ secrets.GCP_PACKER_SERVICE_ACCOUNT_EMAIL }}
         run: |
-          mode="key"
-          if [[ -n "${WIF_PROVIDER}" && -n "${WIF_SERVICE_ACCOUNT}" ]]; then
-            mode="wif"
+          # Workload identity only: there is no service-account key fallback.
+          if [[ -z "${WIF_PROVIDER}" || -z "${WIF_SERVICE_ACCOUNT}" ]]; then
+            echo "::error::Set GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_PACKER_SERVICE_ACCOUNT_EMAIL in this job's environment."
+            exit 1
           fi
-          echo "mode=${mode}" >> "${GITHUB_OUTPUT}"
+          echo "mode=wif" >> "${GITHUB_OUTPUT}"
 
       - name: Authenticate to GCP via workload identity
         if: ${{ always() && steps.auth_mode.outputs.mode == 'wif' }}
@@ -459,14 +458,6 @@ jobs:
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_PACKER_SERVICE_ACCOUNT_EMAIL }}
-          create_credentials_file: true
-          export_environment_variables: true
-
-      - name: Authenticate to GCP via service account key
-        if: ${{ always() && steps.auth_mode.outputs.mode != 'wif' }}
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-        with:
-          credentials_json: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
           create_credentials_file: true
           export_environment_variables: true
 
