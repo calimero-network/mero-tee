@@ -18,12 +18,11 @@ fi
 run_pipeline="false"
 reason=""
 latest_merod_version=""
-allow_non_master="false"
-if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-  allow_non_master="true"
-fi
 
-if [[ "${GITHUB_REF}" != "refs/heads/master" && "${allow_non_master}" != "true" ]]; then
+# Releases run from master only, whatever the trigger: a dispatch from a branch
+# would run that branch's workflow file with the release environment's
+# credentials. Branch images are built by node-image-mkosi.yaml.
+if [[ "${GITHUB_REF}" != "refs/heads/master" ]]; then
   reason="Workflow is restricted to refs/heads/master; current ref is ${GITHUB_REF}."
   {
     echo "run_pipeline=${run_pipeline}"

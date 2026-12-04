@@ -57,13 +57,18 @@ repo_root="$(cd "${script_dir}/../../.." && pwd)"
 source "${repo_root}/scripts/ci/gcp_create_instance.sh"
 # shellcheck source=scripts/ci/probes/log_auth_metadata.sh
 source "${repo_root}/scripts/ci/probes/log_auth_metadata.sh"
-# Before anything exists, so a half-set check fails without touching GCP.
-bootstrap_metadata="kms-bootstrap=true$(log_auth_metadata)"
-mkdir -p "${OUT_DIR}"
-
 tag="${PROBE_NAME}"
 firewall="${PROBE_NAME}"
 first="${PROBE_NAME}-a"
+# The image counts several replicas (kms_replicas, baked into kms.env), so
+# kms-init refuses a bootstrap without kms-peers. Name the first joiner by its
+# zonal internal DNS name, which exists before the VM does. The probe never
+# writes a rollback counter, so a later joiner (b2, b3) missing from the list
+# costs nothing. One peer only: --metadata splits on commas.
+bootstrap_peer="http://${PROBE_NAME}-b1.${VM_ZONE}.c.${VM_PROJECT}.internal:${KMS_PORT}"
+# Before anything exists, so a half-set check fails without touching GCP.
+bootstrap_metadata="kms-bootstrap=true,kms-peers=${bootstrap_peer}$(log_auth_metadata)"
+mkdir -p "${OUT_DIR}"
 created_vms=()
 firewall_created="false"
 

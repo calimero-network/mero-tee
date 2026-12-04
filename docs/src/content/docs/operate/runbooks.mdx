@@ -47,9 +47,17 @@ has the rationale.
 2. **Start the bootstrap replica.** Create one TDX VM (`c3-standard-4`,
    `--confidential-compute-type=TDX`, `--maintenance-policy=TERMINATE`) from the
    release's image `merotee-kms-<profile>-<version>`, on the VPC only (no
-   external address), with instance metadata `kms-bootstrap=true`. It generates
-   a random 32-byte root inside the TD. Wait until its `/health` reports
-   `clusterRootReady: true`:
+   external address), with instance metadata `kms-bootstrap=true` and
+   `kms-peers` listing the base URLs of the four replicas still to come. The
+   image counts five replicas (`MERO_KMS_REPLICAS`, baked into `kms.env`) and
+   acknowledges a rollback counter only once a majority hold it, so `kms-init`
+   refuses a replica without `kms-peers`, the bootstrap one included. Use names
+   that exist before the VMs do: their zonal internal DNS names
+   (`http://<vm>.<zone>.c.<project>.internal:8080`) or reserved internal
+   addresses. gcloud splits `--metadata` on commas, so pass the list with
+   another delimiter (`--metadata ^;^kms-bootstrap=true;kms-peers=http://a:8080,http://b:8080`).
+   It generates a random 32-byte root inside the TD. Wait until its `/health`
+   reports `clusterRootReady: true`:
 
    ```sh
    curl -s http://<replica-ip>:8080/health
@@ -58,8 +66,9 @@ has the rationale.
 
 3. **Start the other four replicas** in the remaining zones and regions (five in
    total, three zones, at least two regions), each with `kms-peers` set to the
-   base URLs of the replicas already ready, e.g.
-   `kms-peers=http://10.0.0.5:8080`. Each one asks a peer for a nonce, sends its
+   base URLs of the other four replicas, e.g.
+   `kms-peers=http://kms-a.europe-west4-a.c.<project>.internal:8080,...`. Each
+   one joins from whichever of them is ready: it asks a peer for a nonce, sends its
    own quote, and receives the root sealed to a one-time key once the peer has
    checked that the quote carries **exactly its own** MRTD and RTMR0–3 and is not
    a debug TD. The joiner checks the giver the same way. Wait for
@@ -90,7 +99,8 @@ image probe. `ACCEPT_MOCK_ATTESTATION` is inert in the production build.
 Metadata is untrusted and every key read is validated by `kms-init`:
 `kms-bootstrap`, `kms-peers`, and the optional observability keys
 (`logs-endpoint`, `metrics-endpoint`, `observability-token`). A wrong peer
-address only fails a join; a wrong endpoint only sends the replica's logs,
+address fails a join, or leaves a rollback counter without a majority; a wrong
+endpoint only sends the replica's logs,
 which hold no key material, somewhere else. Anything that decides what the KMS releases keys to — the node allowlist,
 the profile, the listen port — is baked into the image and measured, so it cannot
 be changed without producing a different KMS, which the running cluster refuses

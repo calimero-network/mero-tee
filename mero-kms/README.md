@@ -60,14 +60,17 @@ at least one allowed value. See `src/config/mod.rs` for the full table.
 | `MERO_KMS_BOOTSTRAP` | `false` | Generate the cluster root (exactly one replica, once) |
 | `MERO_KMS_PEERS` | — | Comma-separated base URLs of replicas to join from; required unless bootstrapping |
 | `MERO_KMS_JOIN_RETRY_SECS` | `10` | Pause between rounds of join attempts (and of counter syncs) |
-| `MERO_KMS_REPLICAS` | `1` | Replicas in the cluster; a rollback counter is acknowledged once a majority hold it. More than 1 needs `MERO_KMS_PEERS` (the other replicas) on every replica, the bootstrapping one included. Bake it into `kms.env` |
+| `MERO_KMS_REPLICAS` | `1` | Replicas in the cluster; a rollback counter is acknowledged once a majority hold it. More than 1 needs `MERO_KMS_PEERS` (the other replicas) on every replica, the bootstrapping one included. Baked into `kms.env` (5); `locked-read-only` refuses fewer than 3 |
 | `CHALLENGE_TTL_SECS` | `60` | Lifetime of a challenge |
 | `MAX_CONSUMED_CHALLENGES` | `10000` | Used, unexpired challenges one replica remembers; `/get-key` answers 429 when full |
 | `CORS_ALLOWED_ORIGINS` | — | Comma-separated CORS origins; CORS is off when unset |
 | `ACCEPT_MOCK_ATTESTATION` | `false` | Only with the `mock-attestation` feature: accept mock quotes. Never in production |
 
 On a KMS VM, `kms-init.sh` sets `MERO_KMS_BOOTSTRAP` and `MERO_KMS_PEERS` from the
-`kms-bootstrap` and `kms-peers` instance metadata.
+`kms-bootstrap` and `kms-peers` instance metadata. With the baked replica count
+above 1, `kms-peers` is required on every replica, the bootstrapping one included:
+the deployer lists the other replicas' base URLs (names it can know before the VMs
+exist, such as their internal DNS names).
 
 **Sealed key release.** A key is never meant to cross the wire in the clear: TLS
 ends wherever the node's `kms-url` points, which is operator-written metadata, so a
@@ -115,9 +118,16 @@ refuses to start on a store below it (core `docs/specs/rollback-protection.md`).
   ready (needed before the first write), and 10 minutes after the root was made.
   Limits: `MAX_COUNTER_CLUSTERS` (10 000), `MAX_COUNTER_NODES_PER_CLUSTER` (1024),
   `MAX_REPLICAS` (15).
-- **Not yet in the image:** `kms.env` does not set `MERO_KMS_REPLICAS`, so each
-  replica keeps counters of its own, which a load balancer makes meaningless. Set
-  it (and `kms-peers` on the bootstrap replica) before nodes rely on counters.
+- **In the image:** `kms.env` bakes `MERO_KMS_REPLICAS` (the role's
+  `kms_replicas`, 5), so it is measured, and `kms-init` refuses a replica without
+  `kms-peers`, the bootstrap one included. A `locked-read-only` KMS refuses to
+  start with fewer than 3 replicas (`MIN_LOCKED_REPLICAS`): with one, each replica
+  would keep counters of its own behind the load-balanced URL while advertising
+  `rollback/v1`.
+- **Assumes an honest replica set.** The majority is counted over the replicas
+  `MERO_KMS_PEERS` names, which come from instance metadata. A host that starts
+  extra genuine replicas and points them at each other can form a second
+  majority; see [the membership design note](../docs/design/kms-counter-membership.md).
 - What `/rollback/*` logs: raises at DEBUG, a forced rollback as `Forced a
   rollback` (WARN) with the peer, node, mark and epoch; refusals as `Refused a
   rollback call: <reason>`. Never the session key.

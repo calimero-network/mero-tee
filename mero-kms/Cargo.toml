@@ -45,10 +45,11 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zeroize = "1"
 
-# From calimero-network/core (git dependency; 0.11.0-rc.17)
-# rev 23cf02c9 is core's 0.11.0-rc.17 release commit. It contains #3269, which
-# feature-gates the mock attestation path in calimero-tee-attestation behind
-# that crate's default-off `mock-attestation` feature (see [features] above).
+# From calimero-network/core (git dependency). rev 4f37b94d is core's
+# 1.0.0-rc.18 release commit; move it to core's 1.0.0 release commit when core
+# ships (Cargo.lock follows). The crate keeps the mock attestation path behind
+# its default-off `mock-attestation` feature (see [features] above), so the
+# release build has none.
 calimero-tee-attestation = { git = "https://github.com/calimero-network/core", rev = "4f37b94d6332a6dcdef4fa7f00e5a6da80a85017" }
 thiserror = "2.0"
 

@@ -13,3 +13,8 @@ kms_node_policy_file: ""
 # leaves kms.env exactly as it was before agents existed.
 kms_agent_policy_file: ""
 kms_listen_port: 8080
+# Replicas in a KMS cluster (docs/design/gcp-tdx-kms.md, "Decisions": 5
+# replicas). Baked into kms.env, so measured: a rollback counter is acknowledged
+# once a majority of these hold it, and instance metadata cannot shrink that
+# majority. mero-kms refuses fewer than 3 on locked-read-only.
+kms_replicas: 5

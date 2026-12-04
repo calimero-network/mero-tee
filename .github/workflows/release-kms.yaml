@@ -176,6 +176,7 @@ jobs:
     needs: prepare
     if: ${{ github.ref == 'refs/heads/master' && needs.prepare.outputs.publish_release == 'true' && vars.INFERENCE_RELEASE == 'true' }}
     runs-on: ubuntu-24.04
+    environment: release
     timeout-minutes: 180
     # Best effort: see the header. Nothing waits on its success.
     continue-on-error: true
@@ -228,14 +229,11 @@ jobs:
         env:
           WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           WIF_SERVICE_ACCOUNT: ${{ secrets.GCP_PACKER_SERVICE_ACCOUNT_EMAIL }}
-          SA_KEY: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
         run: |
           if [[ -n "${WIF_PROVIDER}" && -n "${WIF_SERVICE_ACCOUNT}" ]]; then
             echo "mode=wif" >> "${GITHUB_OUTPUT}"
-          elif [[ -n "${SA_KEY}" ]]; then
-            echo "mode=key" >> "${GITHUB_OUTPUT}"
           else
-            echo "::error::Set GCP_WORKLOAD_IDENTITY_PROVIDER + GCP_PACKER_SERVICE_ACCOUNT_EMAIL, or GCP_SERVICE_ACCOUNT_KEY."
+            echo "::error::Set GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_PACKER_SERVICE_ACCOUNT_EMAIL in the release environment (workload identity only; there is no service-account key fallback)."
             exit 1
           fi
 
@@ -245,14 +243,6 @@ jobs:
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_PACKER_SERVICE_ACCOUNT_EMAIL }}
-          create_credentials_file: true
-          export_environment_variables: true
-
-      - name: Authenticate to GCP via service account key
-        if: ${{ steps.auth_mode.outputs.mode == 'key' }}
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-        with:
-          credentials_json: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
           create_credentials_file: true
           export_environment_variables: true
 
@@ -378,6 +368,7 @@ jobs:
           needs.prepare.outputs.publish_release == 'true' &&
           needs.node-policy.result == 'success' && needs.build-binary.result == 'success' }}
     runs-on: ubuntu-24.04
+    environment: release
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -433,14 +424,11 @@ jobs:
         env:
           WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           WIF_SERVICE_ACCOUNT: ${{ secrets.GCP_PACKER_SERVICE_ACCOUNT_EMAIL }}
-          SA_KEY: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
         run: |
           if [[ -n "${WIF_PROVIDER}" && -n "${WIF_SERVICE_ACCOUNT}" ]]; then
             echo "mode=wif" >> "${GITHUB_OUTPUT}"
-          elif [[ -n "${SA_KEY}" ]]; then
-            echo "mode=key" >> "${GITHUB_OUTPUT}"
           else
-            echo "::error::Set GCP_WORKLOAD_IDENTITY_PROVIDER + GCP_PACKER_SERVICE_ACCOUNT_EMAIL, or GCP_SERVICE_ACCOUNT_KEY."
+            echo "::error::Set GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_PACKER_SERVICE_ACCOUNT_EMAIL in the release environment (workload identity only; there is no service-account key fallback)."
             exit 1
           fi
 
@@ -450,14 +438,6 @@ jobs:
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_PACKER_SERVICE_ACCOUNT_EMAIL }}
-          create_credentials_file: true
-          export_environment_variables: true
-
-      - name: Authenticate to GCP via service account key
-        if: ${{ steps.auth_mode.outputs.mode == 'key' }}
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-        with:
-          credentials_json: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
           create_credentials_file: true
           export_environment_variables: true
 
@@ -608,6 +588,7 @@ jobs:
           needs.node-policy.result == 'success' && needs.build-binary.result == 'success' &&
           needs.kms-image.result == 'success' }}
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
       id-token: write

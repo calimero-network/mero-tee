@@ -5,7 +5,10 @@
 # Metadata is written by whoever runs the VM, so it is untrusted, and every key
 # read is validated:
 #   kms-bootstrap        "true" on the one replica that generates a new cluster root.
-#   kms-peers            Comma-separated base URLs of replicas to join from.
+#   kms-peers            Comma-separated base URLs of the other replicas: to join
+#                        from, and to replicate rollback counters to. Required on
+#                        every replica, the bootstrap one included, when the
+#                        image is baked for more than one replica.
 #   logs-endpoint        Optional. VictoriaLogs ingest URL vector ships the journal to.
 #   metrics-endpoint     Optional. Remote-write URL vmagent ships host metrics to.
 #   observability-token  Optional. Bearer token both present to those endpoints.
@@ -101,6 +104,12 @@ fi
 
 if [[ "$bootstrap" != "true" && -z "$peers" ]]; then
   fatal "set kms-bootstrap=true on the first replica, or kms-peers on the others"
+fi
+# Baked (kms.env, measured). A rollback counter is acknowledged by a majority
+# of the replicas, so the bootstrap replica needs its peers as much as a joiner.
+REPLICAS="{{ kms_replicas }}"
+if (( REPLICAS > 1 )) && [[ -z "$peers" ]]; then
+  fatal "this image counts ${REPLICAS} replicas: set kms-peers (the other replicas' base URLs) on every replica, the bootstrap one included"
 fi
 
 mkdir -p "$RUN_DIR"

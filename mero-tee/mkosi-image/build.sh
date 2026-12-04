@@ -17,8 +17,8 @@
 # The debug profiles also get openssh-server and the GCE guest environment (SSH
 # keys from instance metadata, OS Login), and the serial console. The roles
 # themselves differ per profile (lockdown and conformance run on
-# locked-read-only only, the node's fleet sidecar on the read-only profiles),
-# which the renderer takes from their when: conditions.
+# locked-read-only only; the node's Let's Encrypt staging roots on the debug
+# profiles only), which the renderer takes from their when: conditions.
 #
 # 1. Copies this directory to a work directory.
 # 2. Renders the role's playbook into it (scripts/image/render_role_tree.py)

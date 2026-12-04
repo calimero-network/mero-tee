@@ -15,6 +15,14 @@
 #   E2E_PROBE_EXPECTED_SHA   commit SHA child workflows must use
 # Optional:
 #   DEFAULT_NODE_VM_MACHINE_TYPE  (default c3-standard-4)
+#   E2E_FAILURE_REASON_FILE       where a failure writes its reason code
+#                                 (default e2e/failure-reason)
+#
+# A failure records why in E2E_FAILURE_REASON_FILE, one code that
+# scripts/ci/report_post_release_failure.py reads: infrastructure codes
+# (INSTANCE_CREATION_FAILED, ARTIFACT_DOWNLOAD_FAILED, PROBE_DISPATCH_FAILED,
+# CI_CONFIGURATION) open no release issue; every other code, and a failure that
+# recorded none, does.
 
 set -euo pipefail
 
@@ -31,6 +39,49 @@ export GH_TOKEN
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${ROOT_DIR}"
+
+E2E_FAILURE_REASON_FILE="${E2E_FAILURE_REASON_FILE:-e2e/failure-reason}"
+rm -f "${E2E_FAILURE_REASON_FILE}"
+
+# Record why the run failed (see the header), then stop.
+fail_with() {
+  local reason="$1"
+  shift
+  mkdir -p "$(dirname "${E2E_FAILURE_REASON_FILE}")"
+  printf '%s\n' "${reason}" > "${E2E_FAILURE_REASON_FILE}"
+  echo "::error::[${reason}] $*"
+  exit 1
+}
+
+# Why a failed child probe run failed, from the first step that failed in it.
+# Only the steps that cannot say anything about the image are infrastructure.
+probe_failure_reason() {
+  local run_id="$1"
+  local step
+  step="$(gh run view "${run_id}" --repo "${GITHUB_REPOSITORY}" --json jobs \
+    --jq '[.jobs[].steps[]? | select(.conclusion == "failure") | .name] | first // ""' 2>/dev/null || true)"
+  probe_step_reason "${step}"
+}
+
+probe_step_reason() {
+  case "$1" in
+    "Create ephemeral TDX VM" | "Create ephemeral firewall rule for admin API")
+      echo INSTANCE_CREATION_FAILED ;;
+    "Validate required secrets and scripts" | "Determine GCP auth mode" \
+      | "Authenticate to GCP via workload identity" | "Setup gcloud")
+      echo CI_CONFIGURATION ;;
+    "Wait for VM and its release attestation") echo HEALTH_TIMEOUT ;;
+    "Verify client-side node quote checks (anti-fake)") echo ANTI_FAKE_CHECK_FAILED ;;
+    "Verify quote externally and derive policy candidates") echo ITA_VERIFICATION_FAILURE ;;
+    *) echo PROBE_FAILED ;;
+  esac
+}
+
+if [[ "${1:-}" == "--probe-step-reason" ]]; then
+  # For scripts/ci/tests/report-post-release-failure-test.sh.
+  probe_step_reason "${2:-}"
+  exit 0
+fi
 
 wait_for_release_tag() {
   local tag="$1"
@@ -98,18 +149,17 @@ wait_for_workflow_run() {
 }
 
 if ! wait_for_release_tag "${E2E_TEE_TAG}" 36 10; then
-  exit 1
+  fail_with RELEASE_NOT_PUBLISHED "GitHub release '${E2E_TEE_TAG}' not found"
 fi
 
 mkdir -p e2e/node e2e/node-probe
-gh release download "${E2E_TEE_TAG}" \
-  --repo "${GITHUB_REPOSITORY}" \
-  --pattern "published-mrtds.json" \
-  --dir e2e/node
-gh release download "${E2E_TEE_TAG}" \
-  --repo "${GITHUB_REPOSITORY}" \
-  --pattern "release-provenance.json" \
-  --dir e2e/node
+for asset in published-mrtds.json release-provenance.json; do
+  gh release download "${E2E_TEE_TAG}" \
+    --repo "${GITHUB_REPOSITORY}" \
+    --pattern "${asset}" \
+    --dir e2e/node \
+    || fail_with ARTIFACT_DOWNLOAD_FAILED "could not download ${asset} from ${E2E_TEE_TAG}"
+done
 
 node_release_provenance="e2e/node/release-provenance.json"
 node_published_policy="e2e/node/published-mrtds.json"
@@ -174,7 +224,8 @@ PY
     -f vm_project="${node_image_project}" \
     -f vm_zone="${node_zone}" \
     -f vm_machine_type="${node_vm_machine_type}" \
-    -f admin_api_port="${node_admin_port}"
+    -f admin_api_port="${node_admin_port}" \
+    || fail_with PROBE_DISPATCH_FAILED "could not dispatch the staging probe for profile '${profile}'"
 
   node_probe_run_id=""
   for attempt in $(seq 1 90); do
@@ -202,8 +253,7 @@ PY
   done
 
   if [[ -z "${node_probe_run_id}" ]]; then
-    echo "::error::Could not resolve node-image-gcp-staging-probe workflow run ID for profile '${profile}'"
-    exit 1
+    fail_with PROBE_DISPATCH_FAILED "Could not resolve node-image-gcp-staging-probe workflow run ID for profile '${profile}'"
   fi
 
   node_probe_run_head_sha="$(gh run view "${node_probe_run_id}" --repo "${GITHUB_REPOSITORY}" --json headSha --jq '.headSha // empty')"
@@ -212,14 +262,18 @@ PY
     exit 1
   fi
   if [[ "${node_probe_run_head_sha}" != "${E2E_PROBE_EXPECTED_SHA}" ]]; then
-    echo "::error::Node probe run ${node_probe_run_id} used unexpected head SHA ${node_probe_run_head_sha}; expected ${E2E_PROBE_EXPECTED_SHA}."
-    exit 1
+    fail_with PROBE_SHA_MISMATCH "Node probe run ${node_probe_run_id} used unexpected head SHA ${node_probe_run_head_sha}; expected ${E2E_PROBE_EXPECTED_SHA}."
   fi
 
   node_probe_run_url="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${node_probe_run_id}"
   if ! wait_for_workflow_run "${node_probe_run_id}" 2700 "Node probe profile=${profile}" "${GITHUB_REPOSITORY}"; then
-    echo "::error::Timed out or failed while waiting for node probe run ${node_probe_run_id} (${node_probe_run_url})"
-    exit 1
+    node_probe_status="$(gh run view "${node_probe_run_id}" --repo "${GITHUB_REPOSITORY}" \
+      --json status --jq '.status' 2>/dev/null || true)"
+    if [[ "${node_probe_status}" == "completed" ]]; then
+      fail_with "$(probe_failure_reason "${node_probe_run_id}")" \
+        "node probe run ${node_probe_run_id} failed (${node_probe_run_url})"
+    fi
+    fail_with PROBE_TIMEOUT "Timed out waiting for node probe run ${node_probe_run_id} (${node_probe_run_url})"
   fi
   node_probe_run_urls+=("${node_probe_run_url}")
 
@@ -235,7 +289,8 @@ PY
   gh run download "${node_probe_run_id}" \
     --repo "${GITHUB_REPOSITORY}" \
     --name "${node_artifact_name}" \
-    --dir "${node_probe_dir}"
+    --dir "${node_probe_dir}" \
+    || fail_with ARTIFACT_DOWNLOAD_FAILED "could not download ${node_artifact_name} from run ${node_probe_run_id}"
 
   node_probe_candidates_file="$(python3 - "${node_probe_dir}" <<'PY'
 import pathlib
@@ -266,7 +321,8 @@ PY
   fi
   cp "${node_client_verification_file}" "e2e/node/node-client-verification-${profile}.json"
 
-  python3 - "${profile}" "${node_probe_candidates_file}" "${node_published_policy}" <<'PY'
+  python3 - "${profile}" "${node_probe_candidates_file}" "${node_published_policy}" <<'PY' \
+    || fail_with MEASUREMENT_MISMATCH "node probe measurements do not match published-mrtds.json for profile=${profile}"
 import json
 import pathlib
 import sys
@@ -318,7 +374,8 @@ PY
   python3 scripts/ci/probes/assert_node_anti_fake.py \
     --profile "${profile}" \
     --input "${node_client_verification_file}" \
-    --log-prefix mero-tee-node-e2e
+    --log-prefix mero-tee-node-e2e \
+    || fail_with ANTI_FAKE_CHECK_FAILED "client-side quote checks failed for profile=${profile}"
 
 done
 
