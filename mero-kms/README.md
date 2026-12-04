@@ -124,6 +124,10 @@ refuses to start on a store below it (core `docs/specs/rollback-protection.md`).
   start with fewer than 3 replicas (`MIN_LOCKED_REPLICAS`): with one, each replica
   would keep counters of its own behind the load-balanced URL while advertising
   `rollback/v1`.
+- **Assumes an honest replica set.** The majority is counted over the replicas
+  `MERO_KMS_PEERS` names, which come from instance metadata. A host that starts
+  extra genuine replicas and points them at each other can form a second
+  majority; see [the membership design note](../docs/design/kms-counter-membership.md).
 - What `/rollback/*` logs: raises at DEBUG, a forced rollback as `Forced a
   rollback` (WARN) with the peer, node, mark and epoch; refusals as `Refused a
   rollback call: <reason>`. Never the session key.

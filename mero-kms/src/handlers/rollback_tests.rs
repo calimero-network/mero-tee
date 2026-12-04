@@ -291,12 +291,23 @@ fn serve(
     tdx: Arc<TdxBackend>,
     peers: Vec<String>,
 ) -> Served {
+    serve_replicas(listener, url, tdx, peers, 3)
+}
+
+/// A replica of a cluster of `replicas`, serving on `listener`.
+fn serve_replicas(
+    listener: tokio::net::TcpListener,
+    url: String,
+    tdx: Arc<TdxBackend>,
+    peers: Vec<String>,
+    replicas: usize,
+) -> Served {
     let config = Config {
-        replicas: 3,
+        replicas,
         cluster_peers: peers.clone(),
         ..Config::default()
     };
-    let counters = Arc::new(Counters::new(3, peers));
+    let counters = Arc::new(Counters::new(replicas, peers));
     let app = create_router_with(config, Arc::clone(&tdx), Arc::clone(&counters));
     let served = app.clone();
     let task = tokio::spawn(async move {
@@ -383,6 +394,148 @@ async fn counters_need_a_majority_and_survive_a_replaced_replica() {
         ))
     );
     d.task.abort();
+}
+
+/// A second address for `app` (the same replica) that the network can cut: a
+/// host controls the routes between replicas.
+async fn cuttable_route(
+    app: Router,
+) -> (
+    String,
+    Arc<std::sync::atomic::AtomicBool>,
+    tokio::task::JoinHandle<()>,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use axum::response::IntoResponse;
+
+    let cut = Arc::new(AtomicBool::new(false));
+    let gate = Arc::clone(&cut);
+    let route = Router::new().fallback(move |request: Request<Body>| {
+        let app = app.clone();
+        let gate = Arc::clone(&gate);
+        async move {
+            if gate.load(Ordering::SeqCst) {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            match app.oneshot(request).await {
+                Ok(response) => response.into_response(),
+                Err(never) => match never {},
+            }
+        }
+    });
+    let mut sockets = listeners(1).await;
+    let (listener, url) = sockets.pop().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, route).await;
+    });
+    (url, cut, task)
+}
+
+/// The quorum-split attack on rollback counters (see
+/// docs/design/kms-counter-membership.md): the majority is counted over the
+/// replicas `MERO_KMS_PEERS` names, which come from operator-written instance
+/// metadata, and the join gives the root to any number of genuine replicas.
+///
+/// Five replicas R0..R4 form the cluster, and a node raises its counter to 5.
+/// The host then starts three more genuine replicas S0..S2 whose `kms-peers`
+/// name three of the R replicas and each other. They sync from the R majority,
+/// so they are ready, and then the host cuts S from R. Pointed at S (through
+/// `kms-url`, operator metadata too), the node raises to 9: three of five
+/// acknowledge it, a majority. Restored to its old disk and pointed back at R,
+/// it reads 5, the store it was rolled back to is accepted.
+///
+/// What must hold: a raise the cluster acknowledged is seen by every later
+/// read of the cluster. It does not today, so this test is ignored until the
+/// replica set is fixed at genesis and changed only by attested
+/// reconfiguration.
+#[tokio::test]
+#[ignore = "the counter majority is counted over operator-chosen peers; see docs/design/kms-counter-membership.md"]
+async fn extra_genuine_replicas_cannot_acknowledge_a_raise_the_cluster_never_sees() {
+    const REPLICAS: usize = 5;
+    let sockets = listeners(REPLICAS).await;
+    let urls: Vec<String> = sockets.iter().map(|(_, url)| url.clone()).collect();
+    let others = |i: usize, urls: &[String]| -> Vec<String> {
+        urls.iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, u)| u.clone())
+            .collect()
+    };
+    let cluster: Vec<Served> = sockets
+        .into_iter()
+        .enumerate()
+        .map(|(i, (listener, url))| {
+            serve_replicas(listener, url, backend(7), others(i, &urls), REPLICAS)
+        })
+        .collect();
+    cluster[0].counters.bootstrap();
+    for r in &cluster[1..] {
+        assert!(r.counters.sync_once(&r.tdx).await.unwrap(), "genesis sync");
+    }
+    let peer = peer_id();
+    let session = Session::new(&cluster[0].tdx, &peer);
+    assert_eq!(
+        session.send(&cluster[0].app, "/rollback/raise", 0, 5).await,
+        Ok((0, 0, 5))
+    );
+
+    // Routes to R0..R2 that the host can cut later.
+    let mut routes = Vec::new();
+    for r in &cluster[..3] {
+        routes.push(cuttable_route(r.app.clone()).await);
+    }
+    let route_urls: Vec<String> = routes.iter().map(|(url, _, _)| url.clone()).collect();
+
+    // Three extra genuine replicas: same image, so same root. kms-peers names
+    // the routes to R0..R2 and the other extras.
+    let s_sockets = listeners(3).await;
+    let s_urls: Vec<String> = s_sockets.iter().map(|(_, url)| url.clone()).collect();
+    let extras: Vec<Served> = s_sockets
+        .into_iter()
+        .enumerate()
+        .map(|(i, (listener, url))| {
+            let peers = route_urls
+                .iter()
+                .cloned()
+                .chain(others(i, &s_urls))
+                .collect();
+            serve_replicas(listener, url, backend(7), peers, REPLICAS)
+        })
+        .collect();
+    for s in &extras {
+        assert!(
+            s.counters.sync_once(&s.tdx).await.unwrap(),
+            "an extra replica syncs from the R majority"
+        );
+    }
+
+    // The host cuts S from R and points the node at S0.
+    for (_, cut, _) in &routes {
+        cut.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    let forked = session.send(&extras[0].app, "/rollback/raise", 0, 9).await;
+
+    // The node is restored to its old disk and pointed back at R.
+    let path = key_path_for_peer(&Config::default(), Role::Node, &peer);
+    let seen = cluster[0]
+        .counters
+        .read(&cluster[0].tdx, &path)
+        .await
+        .unwrap()
+        .nodes[&NODE]
+        .mark;
+    assert!(
+        forked.is_err() || seen >= 9,
+        "extra replicas acknowledged mark 9 ({forked:?}) that the cluster never saw (it reads {seen})"
+    );
+
+    for served in cluster.into_iter().chain(extras) {
+        served.task.abort();
+    }
+    for (_, _, task) in routes {
+        task.abort();
+    }
 }
 
 /// Replicas of another cluster (another root) answer under another key: they
