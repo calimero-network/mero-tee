@@ -84,6 +84,7 @@ jobs:
       version: ${{ steps.resolve.outputs.version }}
       tee_tag: ${{ steps.resolve.outputs.tee_tag }}
       should_run: ${{ steps.resolve.outputs.should_run }}
+      failure_reason: ${{ steps.failure_reason.outputs.reason }}
     if: >-
       ${{ github.event_name == 'workflow_dispatch' ||
           (github.event_name == 'workflow_run' &&
@@ -246,9 +247,25 @@ jobs:
           E2E_PROBE_WORKFLOW_REF: ${{ steps.resolve.outputs.probe_workflow_ref }}
           E2E_PROBE_EXPECTED_SHA: ${{ steps.resolve.outputs.probe_expected_sha }}
           DEFAULT_NODE_VM_MACHINE_TYPE: ${{ vars.GCP_ATTESTATION_MACHINE_TYPE }}
+          E2E_FAILURE_REASON_FILE: ${{ runner.temp }}/e2e-failure-reason
         run: |
           set -euo pipefail
           bash scripts/release/e2e-mero-tee-node-post-release.sh
+
+      # The script records why it failed; report_failure files only release
+      # reasons as issues (scripts/ci/report_post_release_failure.py).
+      - name: Read the failure reason
+        id: failure_reason
+        if: ${{ failure() }}
+        env:
+          REASON_FILE: ${{ runner.temp }}/e2e-failure-reason
+        run: |
+          reason="UNKNOWN"
+          if [[ -s "${REASON_FILE}" ]]; then
+            reason="$(head -n1 "${REASON_FILE}" | tr -cd 'A-Z_')"
+          fi
+          echo "reason=${reason:-UNKNOWN}" >> "${GITHUB_OUTPUT}"
+          echo "Failure reason: ${reason:-UNKNOWN}"
 
       - name: Summary
         if: success() && steps.resolve.outputs.should_run == 'true'
@@ -286,10 +303,12 @@ jobs:
       - name: File or update the failure issue
         env:
           GH_TOKEN: ${{ github.token }}
+          FAILURE_REASON: ${{ needs.verify_published_node_policy_on_fresh_vms.outputs.failure_reason }}
         run: |
           set -euo pipefail
           python3 scripts/ci/report_post_release_failure.py \
             --repo "${GITHUB_REPOSITORY}" \
+            --reason "${FAILURE_REASON}" \
             --version "${{ needs.verify_published_node_policy_on_fresh_vms.outputs.version }}" \
             --tag "${{ needs.verify_published_node_policy_on_fresh_vms.outputs.tee_tag }}" \
             --workflow "${GITHUB_WORKFLOW}" \

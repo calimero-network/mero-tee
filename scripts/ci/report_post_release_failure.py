@@ -16,6 +16,16 @@ The issue is deliberately NOT auto-closed on a later success. A probe that
 failed against a published artifact stays a question for a human even after a
 re-run goes green -- the artifact did not change, and "it passed the second
 time" is a finding, not a resolution.
+
+Only failures that say something about the release are filed. The probe names
+why it failed (``--reason``, written by scripts/release/e2e-mero-tee-node-post-
+release.sh). An infrastructure reason -- GCP refused to create the VM, a
+download from GitHub was refused (``HTTP 503 Egress is over the account
+limit``), the child probe could not be dispatched, CI credentials are missing
+-- says nothing about the published artifact, so it opens no issue: it is
+logged as a warning, and noted on the release's issue only if one is already
+open. Any other reason, an unknown one, or none at all is filed: a
+misclassified release problem must not go quiet.
 """
 
 from __future__ import annotations
@@ -29,6 +39,45 @@ import urllib.request
 from typing import Any, Dict, List, Optional
 
 API_ROOT = "https://api.github.com"
+
+# Failures of the machinery around the probe, not of the release. Kept short
+# and explicit: anything not named here is treated as a release finding.
+INFRA_REASONS = {
+    "INSTANCE_CREATION_FAILED": "GCP did not create the probe VM",
+    "ARTIFACT_DOWNLOAD_FAILED": "a release asset or probe artifact could not be downloaded",
+    "PROBE_DISPATCH_FAILED": "the child probe workflow could not be dispatched or found",
+    "CI_CONFIGURATION": "the probe's CI credentials or settings are missing",
+}
+
+# What each release reason means, for the issue body. Unknown codes are filed
+# with their code as given.
+RELEASE_REASONS = {
+    "MEASUREMENT_MISMATCH": "a fresh VM measures differently from published-mrtds.json",
+    "ITA_VERIFICATION_FAILURE": "Intel Trust Authority did not verify the probe VM's quote",
+    "ANTI_FAKE_CHECK_FAILED": "the client-side quote checks (anti-fake) failed",
+    "HEALTH_TIMEOUT": "the probe VM never answered with its release attestation",
+    "PROBE_SHA_MISMATCH": "the child probe ran another commit than the release tag",
+    "PROBE_TIMEOUT": "the child probe did not finish in time",
+    "PROBE_FAILED": "the child probe failed in a step not classified",
+}
+
+
+def normalize_reason(raw: str) -> str:
+    """The reason code, upper-cased, or ``UNKNOWN`` when none was recorded."""
+    reason = (raw or "").strip().upper()
+    return reason or "UNKNOWN"
+
+
+def is_infrastructure(reason: str) -> bool:
+    return normalize_reason(reason) in INFRA_REASONS
+
+
+def describe_reason(reason: str) -> str:
+    reason = normalize_reason(reason)
+    if reason in INFRA_REASONS:
+        return INFRA_REASONS[reason]
+    return RELEASE_REASONS.get(reason, "no classified reason was recorded")
+
 
 # Stamped into the issue body so a later run can find its own issue without
 # depending on the title, which humans rename.
@@ -95,6 +144,7 @@ def build_body(args: argparse.Namespace, marker: str) -> str:
         f"| Version | `{args.version}` |",
         f"| Workflow | `{args.workflow}` |",
         f"| Failed job | `{args.job}` |",
+        f"| Reason | `{normalize_reason(args.reason)}`: {describe_reason(args.reason)} |",
         f"| Run | {args.run_url} |",
     ]
     if args.artifacts_hint:
@@ -136,6 +186,12 @@ def main() -> int:
     parser.add_argument("--job", required=True)
     parser.add_argument("--run-url", required=True)
     parser.add_argument("--artifacts-hint", default="")
+    parser.add_argument(
+        "--reason",
+        default="",
+        help="Why the probe failed (a code the probe recorded); infrastructure "
+        "reasons open no issue.",
+    )
     parser.add_argument("--label", action="append", default=[])
     parser.add_argument(
         "--api-root",
@@ -153,25 +209,45 @@ def main() -> int:
         return 1
 
     marker = MARKER_TEMPLATE.format(workflow=args.workflow, version=args.version)
+    reason = normalize_reason(args.reason)
+    infra = is_infrastructure(reason)
     body = build_body(args, marker)
     title = f"Post-release probe failed for {args.tag or args.version}"
 
+    if infra:
+        print(
+            f"::warning::Post-release probe for {args.tag or args.version} failed on "
+            f"infrastructure ({reason}: {describe_reason(reason)}), not on the release. "
+            f"Not filing a release issue; re-run it: {args.run_url}"
+        )
+
     if args.dry_run:
-        print(f"[dry-run] title: {title}")
-        print(body)
+        if infra:
+            print(f"[dry-run] infrastructure failure ({reason}): no issue filed")
+        else:
+            print(f"[dry-run] title: {title}")
+            print(body)
         return 0
 
     try:
         existing = find_existing_issue(token, api_root, args.repo, marker)
         if existing:
             number = existing["number"]
+            note = (
+                f"Failed again, on infrastructure (`{reason}`: {describe_reason(reason)}), "
+                "which says nothing new about the release."
+                if infra
+                else f"Failed again (`{reason}`: {describe_reason(reason)})."
+            )
             api_request(
                 token,
                 "POST",
                 f"{api_root}/repos/{args.repo}/issues/{number}/comments",
-                {"body": f"Failed again.\n\n- Run: {args.run_url}\n- Job: `{args.job}`"},
+                {"body": f"{note}\n\n- Run: {args.run_url}\n- Job: `{args.job}`"},
             )
             print(f"Commented on existing issue #{number}: {existing.get('html_url')}")
+            return 0
+        if infra:
             return 0
 
         payload: Dict[str, Any] = {"title": title, "body": body}
