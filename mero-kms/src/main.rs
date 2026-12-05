@@ -18,6 +18,8 @@ mod stateless_challenge;
 mod util;
 
 #[cfg(test)]
+mod quote_fixture_tests;
+#[cfg(test)]
 mod test_util;
 
 use std::sync::Arc;
