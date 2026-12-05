@@ -903,6 +903,13 @@
       "node_image_tag": "mero-tee-v2.3.166",
       "kms_policy_url": "https://github.com/calimero-network/mero-tee/releases/download/mero-kms-v2.3.166/kms-attestation-policy.json",
       "node_policy_url": "https://github.com/calimero-network/mero-tee/releases/download/mero-tee-v2.3.166/published-mrtds.json"
+    },
+    {
+      "version": "2.3.167",
+      "kms_tag": "mero-kms-v2.3.167",
+      "node_image_tag": "mero-tee-v2.3.167",
+      "kms_policy_url": "https://github.com/calimero-network/mero-tee/releases/download/mero-kms-v2.3.167/kms-attestation-policy.json",
+      "node_policy_url": "https://github.com/calimero-network/mero-tee/releases/download/mero-tee-v2.3.167/published-mrtds.json"
     }
   ]
 }
