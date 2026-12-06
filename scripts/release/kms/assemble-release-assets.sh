@@ -147,7 +147,13 @@ for profile in "${profiles[@]}"; do
           bytes_32_63: "binding_or_default_domain_separator"
         },
         default_binding_hex: $default_binding_hex,
-        default_binding_b64: $default_binding_b64
+        default_binding_b64: $default_binding_b64,
+        # What the mero-kms of this release reports from /attest to a merod that
+        # asks (mero-kms/src/sealed.rs CAPABILITIES). merod refuses a KMS whose
+        # attested list lacks one. pq/v1 is required by merod 1.0.0-rc.41 and
+        # later whatever this says (this mero-kms issues sealed-key/v3 only);
+        # the field can add requirements, never drop that one.
+        required_capabilities: ["rollback/v1", "pq/v1"]
       },
       policy: {
         kms_allowed_tcb_statuses: $k.allowed_tcb_statuses,

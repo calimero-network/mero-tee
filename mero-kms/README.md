@@ -56,7 +56,6 @@ at least one allowed value. See `src/config/mod.rs` for the full table.
 | `ENFORCE_MEASUREMENT_POLICY` | `true` | Enforce the node allowlist |
 | `ALLOWED_TCB_STATUSES` | `uptodate` | Allowed TCB statuses, for nodes and for joining replicas |
 | `ALLOWED_MRTD`, `ALLOWED_RTMR0`…`ALLOWED_RTMR3` | — | Comma-separated node measurements (96 hex chars each) |
-| `MERO_KMS_REQUIRE_SEALED_KEY_RELEASE` | `true` | Refuse `/get-key` requests without `sealToB64` |
 | `MERO_KMS_BOOTSTRAP` | `false` | Generate the cluster root (exactly one replica, once) |
 | `MERO_KMS_PEERS` | — | Comma-separated base URLs of replicas to join from; required unless bootstrapping |
 | `MERO_KMS_JOIN_RETRY_SECS` | `10` | Pause between rounds of join attempts (and of counter syncs) |
@@ -69,15 +68,37 @@ at least one allowed value. See `src/config/mod.rs` for the full table.
 On a KMS VM, `kms-init.sh` sets `MERO_KMS_BOOTSTRAP` and `MERO_KMS_PEERS` from the
 `kms-bootstrap` and `kms-peers` instance metadata.
 
-**Sealed key release.** A key is never meant to cross the wire in the clear: TLS
-ends wherever the node's `kms-url` points, which is operator-written metadata, so a
-proxy in front of this service could otherwise read every key it releases.
-`/attest` with `transportKey: true` returns the cluster's X25519 transport key
-(derived from the root at `mero-kms/transport/x25519/v1`, so every replica agrees)
-and commits to it in the quote. A `/get-key` request carrying `sealToB64` — a
-one-time X25519 key its quote and signature commit to — gets the key back as
-`sealedKeyB64`/`sealNonceB64` (X25519 → HKDF-SHA256 → AES-256-GCM) instead of `key`.
-A request without `sealToB64` is refused unless `MERO_KMS_REQUIRE_SEALED_KEY_RELEASE=false`.
+**Sealed key release (`sealed-key/v3`, `pq/v1`).** A key never crosses the wire in
+the clear: TLS ends wherever the node's `kms-url` points, which is operator-written
+metadata, so a proxy in front of this service could otherwise read every key it
+releases. And a recording of an X25519-only seal opens for whoever later breaks
+X25519, so the release is sealed under ML-KEM-1024 (FIPS 203, aws-lc-rs) as well
+(core `docs/design/post-quantum.md` section 3):
+
+- `/attest` with `transportKey: true` returns the cluster's X25519 transport key
+  (derived from the root at `mero-kms/transport/x25519/v1`, so every replica
+  agrees) and commits to it in the quote. With `capabilities: true` and
+  `acceptCapabilities: ["pq/v1"]` it answers `capabilities: ["rollback/v1",
+  "pq/v1"]`, committed as below with `"rollback/v1,pq/v1"`. `pq/v1` is reported
+  only to a caller that names it, so an older merod reaches `/get-key` and is told
+  there to upgrade; names this KMS does not know are ignored (at most 16, 64 bytes
+  each).
+- `/get-key` needs `sealToB64` (a one-time X25519 key) and `mlKemEncapsulationKey`
+  (a one-time ML-KEM-1024 encapsulation key, base64, 1568 bytes): the quote binds
+  `SHA-256("mero-kms/sealed-get-key/v3" ‖ sealTo ‖ ek ‖ peerId [‖ nodeId as 8 bytes
+  BE])`, and the signed payload `{challengeId, challengeNonceHex, quoteHashHex,
+  peerId, sealToHex, rollbackNodeId?, mlKemEncapsulationKeySha256Hex}`. The answer
+  is `{sealedKeyB64, sealNonceB64, mlKemCiphertext}`: the key's hex (or, with
+  `rollbackNodeId`, the record below) under AES-256-GCM with the peer id as
+  associated data, keyed by `HKDF-SHA256(salt nonce, ikm X25519 secret ‖ ML-KEM
+  secret, info "mero-kms/sealed-key/v3" ‖ transport key ‖ sealTo ‖ SHA-256(ek) ‖
+  SHA-256(ct) ‖ peerId)`.
+- **Nothing else is issued.** The X25519-only releases (`sealed-key/v1`, and `v2`
+  with the counters) and the unsealed `key` answer were deleted in a hard cutover,
+  with `MERO_KMS_REQUIRE_SEALED_KEY_RELEASE`. A request without `sealToB64` or
+  `mlKemEncapsulationKey` is refused `400 invalid_attestation_request`, telling the
+  node to upgrade: a merod before 1.0.0-rc.41 cannot fetch its key here.
+
 See `src/sealed.rs`; the format is merod's `kms::sealed`, pinned by shared vectors.
 
 **Rollback counters.** A host can restart a node on an older copy of its disk,
@@ -89,12 +110,10 @@ refuses to start on a store below it (core `docs/specs/rollback-protection.md`).
 - `/attest` with `transportKey` and `capabilities: true` answers
   `capabilities: ["rollback/v1"]` and binds `SHA-256("mero-kms/attest-transport-key/v2"
   ‖ binding ‖ transport key ‖ "rollback/v1")`; without `capabilities` it is unchanged.
-- `/get-key` with `rollbackNodeId` (needs `sealToB64`): the quote binds
-  `SHA-256("mero-kms/sealed-get-key/v2" ‖ sealTo ‖ peerId ‖ nodeId as 8 bytes BE)`,
-  the signed payload gains `rollbackNodeId`, and `sealedKeyB64` holds, sealed under
-  the domain `mero-kms/sealed-key/v2`, the JSON `{keyHex, epoch, generation, mark?,
-  sessionIdB64, sessionKeyHex}` (`mark` absent while there is no entry). Node
-  role only.
+- `/get-key` with `rollbackNodeId`: the quote and the signed payload name the
+  node id (above), and `sealedKeyB64` holds, sealed as every release is, the JSON
+  `{keyHex, epoch, generation, mark?, sessionIdB64, sessionKeyHex}` (`mark` absent
+  while there is no entry). Node role only.
 - The session key is `HKDF-SHA256(root, salt "mero-kms/tdx-root/rollback-session/v1",
   info keyPath "\n" nodeId "\n" hex(sessionId))`: any replica recomputes it, none
   stores it. `/rollback/raise` and `/rollback/reset` take `{peerId, nodeId,

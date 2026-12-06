@@ -1710,6 +1710,7 @@ dependencies = [
 name = "mero-kms"
 version = "2.3.167"
 dependencies = [
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "calimero-tee-attestation",

@@ -19,7 +19,6 @@
 //! | `AGENT_KEY_NAMESPACE_PREFIX` | `String` | `mero-agent/storage` | Namespace prefix of agent key derivation paths; must differ from `KEY_NAMESPACE_PREFIX` |
 //! | `CORS_ALLOWED_ORIGINS` | `CSV` | *(none — CORS disabled)* | Comma-separated allowed CORS origins |
 //! | `ENFORCE_MEASUREMENT_POLICY` | `bool` | `true` | Whether node TDX measurement checks are enforced |
-//! | `MERO_KMS_REQUIRE_SEALED_KEY_RELEASE` | `bool` | `true` | Refuse `/get-key` requests that do not ask for a sealed key |
 //! | `ALLOWED_TCB_STATUSES` | `CSV` | `uptodate` | Allowed TCB statuses, for nodes and for peer replicas |
 //! | `ALLOWED_MRTD` | `CSV` | *(empty)* | Allowed node MRTD hex values; required when enforcing |
 //! | `ALLOWED_RTMR0` | `CSV` | *(empty)* | Allowed node RTMR0 hex values; required when enforcing |
@@ -75,12 +74,6 @@ pub struct Config {
     pub cors_allowed_origins: Vec<String>,
     /// The node and agent allowlists baked into the image, with TCB status rules.
     pub attestation_policy: AttestationPolicy,
-    /// Refuse `/get-key` requests that do not ask for a sealed key
-    /// (`MERO_KMS_REQUIRE_SEALED_KEY_RELEASE`, default `true`). An unsealed key
-    /// is readable by whatever terminates TLS in front of this service. Setting
-    /// it `false` serves merods older than 0.11.0-rc.47, which cannot unseal,
-    /// and reopens that hole for them.
-    pub require_sealed_key_release: bool,
     /// Generate the cluster's root instead of joining.
     pub kms_bootstrap: bool,
     /// Base URLs of replicas to join from.
@@ -106,7 +99,6 @@ impl Default for Config {
             agent_key_namespace_prefix: "mero-agent/storage".to_string(),
             cors_allowed_origins: Vec::new(),
             attestation_policy: AttestationPolicy::default(),
-            require_sealed_key_release: true,
             kms_bootstrap: false,
             cluster_peers: Vec::new(),
             join_retry_secs: 10,
@@ -164,8 +156,6 @@ impl Config {
 
         let cors_allowed_origins = parse_csv_env("CORS_ALLOWED_ORIGINS", false).unwrap_or_default();
 
-        let require_sealed_key_release =
-            parse_bool_env("MERO_KMS_REQUIRE_SEALED_KEY_RELEASE", true)?;
         let (kms_bootstrap, cluster_peers, join_retry_secs) = cluster_from_env()?;
         let replicas = replicas_from_env(&cluster_peers)?;
 
@@ -189,7 +179,6 @@ impl Config {
             agent_key_namespace_prefix,
             cors_allowed_origins,
             attestation_policy,
-            require_sealed_key_release,
             kms_bootstrap,
             cluster_peers,
             join_retry_secs,
