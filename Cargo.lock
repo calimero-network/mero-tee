@@ -1708,7 +1708,7 @@ dependencies = [
 
 [[package]]
 name = "mero-kms"
-version = "2.3.167"
+version = "2.3.168"
 dependencies = [
  "axum",
  "base64 0.23.1",
