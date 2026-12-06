@@ -703,6 +703,7 @@ very node release baked in, before anything is published.
 | merod refuses the KMS (measurements not in `kms_allowed_*`) | `kms-url` points at a different release's cluster than `tee-release-version` names, or a non-release image | Point the node at its own release's cluster. |
 | A release fails at "Create ephemeral TDX VM" or a probe's `instances create` | GCP returned the same transient error on three attempts, or an error that is not transient | Read the step's `::warning::` and `::error::` lines. Transient on every attempt: re-run the failed jobs. Otherwise fix what the error names (flag, permission, quota, image). See [When GCP fails to create a probe VM](#when-gcp-fails-to-create-a-probe-vm). |
 | `cargo audit` advisory flagged | Vulnerable dependency | Bump the dependency (see `security-audit.yaml` / `CHANGELOG.md` for the pattern); it ships in the next release. |
+| `inference-audit` (`pip-audit`) advisory flagged | A package in `mero-tee/inference/requirements.lock` is vulnerable | Bump it to the fix version with its wheel and sdist hashes from PyPI; the inference inputs' hash changes, and it ships in the next release. |
 
 See [Error handling](/operate/error-handling/) for the full error catalog.
 
