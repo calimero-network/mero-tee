@@ -45,6 +45,7 @@ role, `scripts/attestation/**`, `scripts/release/kms/**` or the workflow itself;
 and only when that tag does not exist yet. merod accepts a policy only when a
 push-triggered run signed it, so a manual dispatch builds nothing; re-run a failed
 release's jobs instead, which keeps the original push event.
+A run that never started (`startup_failure`) cannot be re-run: land a commit on `master` that touches one of the paths above.
 
 <Steps>
 
