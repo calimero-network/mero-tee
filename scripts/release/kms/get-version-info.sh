@@ -10,7 +10,8 @@ set -euo pipefail
 # merod accepts a policy only when its signing certificate names a push-
 # triggered run (KMS_RELEASE_IDENTITY in core), so a manual dispatch would
 # publish a release no node could use; re-run a failed release's jobs instead,
-# which keeps the original push event.
+# which keeps the original push event. A run that never started cannot be re-run:
+# land a commit on master that touches a path this workflow watches.
 
 target_commit="${TARGET_COMMIT:-${GITHUB_SHA:-}}"
 if [[ -z "${target_commit}" ]]; then
