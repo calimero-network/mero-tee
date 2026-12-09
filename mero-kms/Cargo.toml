@@ -1,6 +1,6 @@
 [package]
 name = "mero-kms"
-version = "2.3.161"
+version = "2.3.169"
 authors = ["Calimero Limited <info@calimero.network>"]
 edition = "2021"
 repository = "https://github.com/calimero-network/mero-tee"
@@ -45,11 +45,12 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zeroize = "1"
 
-# From calimero-network/core (git dependency; 0.11.0-rc.17)
-# rev 23cf02c9 is core's 0.11.0-rc.17 release commit. It contains #3269, which
-# feature-gates the mock attestation path in calimero-tee-attestation behind
-# that crate's default-off `mock-attestation` feature (see [features] above).
-calimero-tee-attestation = { git = "https://github.com/calimero-network/core", rev = "4f37b94d6332a6dcdef4fa7f00e5a6da80a85017" }
+# From calimero-network/core (git dependency). rev b70a4c67 is core's
+# 1.0.0-rc.42 release commit, the merod the node image runs; move it with
+# `merodVersion` (Cargo.lock follows). The crate keeps the mock attestation path
+# behind its default-off `mock-attestation` feature (see [features] above), so
+# the release build has none.
+calimero-tee-attestation = { git = "https://github.com/calimero-network/core", rev = "b70a4c67b40618f2c10de5a5a6cd6e4537b9f494" }
 thiserror = "2.0"
 
 [dev-dependencies]
