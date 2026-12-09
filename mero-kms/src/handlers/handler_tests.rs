@@ -964,3 +964,116 @@ async fn a_replica_without_a_root_issues_no_challenge() {
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(read_json_body(response).await["error"], "policy_not_ready");
 }
+
+/// The production KMS (`locked-read-only`) must refuse a node running a debug
+/// image. GCP never sets TDATTRIBUTES.DEBUG on a TD, so the KMS cannot tell a
+/// debug image from the TD attribute on `/get-key` (it checks that bit only on
+/// itself and its peers); it tells them apart by measurement alone. The KMS
+/// image bakes `.profiles["locked-read-only"]` of the node release's
+/// published-mrtds.json as its single node entry
+/// (scripts/release/kms/extract-node-allowlist.sh, kms.env.j2), and a quote
+/// must match all five registers of one entry. A `debug` or `debug-read-only`
+/// node shares MRTD and RTMR0 with it and differs in RTMR1..3.
+///
+/// Built from a real signed release file (mero-tee-v2.3.169), so if a release
+/// ever published a locked allowlist that admits a debug image's registers,
+/// the same construction here would accept it.
+#[test]
+fn the_locked_kms_refuses_debug_image_measurements() {
+    const PUBLISHED: &str = include_str!("../../tests/fixtures/published-mrtds-2.3.169.json");
+    let published: serde_json::Value = serde_json::from_str(PUBLISHED).expect("fixture parses");
+    let profile = |name: &str| &published["profiles"][name];
+    let list = |name: &str, register: &str| -> Vec<String> {
+        profile(name)[format!("allowed_{register}")]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name} has allowed_{register}"))
+            .iter()
+            .map(|v| v.as_str().expect("hex string").to_owned())
+            .collect()
+    };
+    let registers = ["mrtd", "rtmr0", "rtmr1", "rtmr2", "rtmr3"];
+    let parse = |values: Vec<String>| -> Vec<HexMeasurement> {
+        values
+            .iter()
+            .map(|v| HexMeasurement::parse(v).expect("96 hex"))
+            .collect()
+    };
+
+    // The policy a locked-read-only KMS image is built with.
+    let locked = "locked-read-only";
+    let config = Config {
+        attestation_policy: AttestationPolicy {
+            enforce_measurement_policy: true,
+            allowed_tcb_statuses: vec!["uptodate".to_owned()],
+            entries: vec![PolicyEntry {
+                allowed_mrtd: parse(list(locked, "mrtd")),
+                allowed_rtmr0: parse(list(locked, "rtmr0")),
+                allowed_rtmr1: parse(list(locked, "rtmr1")),
+                allowed_rtmr2: parse(list(locked, "rtmr2")),
+                allowed_rtmr3: parse(list(locked, "rtmr3")),
+                ..PolicyEntry::new(Role::Node)
+            }],
+        },
+        ..Config::default()
+    };
+
+    // A quote carrying `name`'s published registers (every combination of
+    // them, when a profile lists more than one value per register).
+    let quotes_of = |name: &str| {
+        let mut quotes = vec![[
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ]];
+        for (i, register) in registers.iter().enumerate() {
+            quotes = quotes
+                .into_iter()
+                .flat_map(|q| {
+                    list(name, register).into_iter().map(move |v| {
+                        let mut q = q.clone();
+                        q[i] = v;
+                        q
+                    })
+                })
+                .collect();
+        }
+        quotes
+    };
+    let verdict = |regs: &[String; 5]| {
+        let mut verification = policy_verification_result(0x5a);
+        verification.tcb_status = Some("UpToDate".to_owned());
+        let body = &mut verification.quote.body;
+        body.mrtd = regs[0].clone();
+        body.rtmr0 = regs[1].clone();
+        body.rtmr1 = regs[2].clone();
+        body.rtmr2 = regs[3].clone();
+        body.rtmr3 = regs[4].clone();
+        get_key::enforce_attestation_policy(&config, &verification)
+    };
+
+    // Positive control: the locked image's own registers are released node keys.
+    for regs in quotes_of(locked) {
+        assert!(
+            matches!(verdict(&regs), Ok(Role::Node)),
+            "locked image refused"
+        );
+    }
+    for debug in ["debug", "debug-read-only"] {
+        let quotes = quotes_of(debug);
+        assert!(
+            !quotes.is_empty(),
+            "{debug} profile missing from the fixture"
+        );
+        for regs in quotes {
+            assert!(
+                matches!(
+                    verdict(&regs),
+                    Err(ServiceError::MeasurementPolicyRejected(_))
+                ),
+                "the locked KMS accepted a {debug} image's measurements"
+            );
+        }
+    }
+}
