@@ -1,21 +1,3 @@
-# Default ownership
-* @chefsale
-
-# Security-sensitive workflows
-/.github/workflows/release-kms.yaml @chefsale
-/.github/workflows/release-node-image-gcp.yaml @chefsale
-/.github/workflows/node-image-mkosi.yaml @chefsale
-
-# KMS package
-/mero-kms/ @chefsale
-
-# Image builds (mkosi + Ansible roles)
-/mero-tee/ @chefsale
-
-# Attestation verifier web app
-/attestation-verifier/ @chefsale
-
-# Attestation/release scripts
-/scripts/release/ @chefsale
-/scripts/policy/ @chefsale
-/scripts/attestation/ @chefsale
+# Code-owner review is required on every path (release process v3.2, phase 0b).
+# Any one of these owners can approve; an author never approves their own change.
+* @xilosada @chefsale @frdomovic @rtb-12
