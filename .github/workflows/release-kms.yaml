@@ -8,7 +8,9 @@ name: Release mero-kms
 # kms-attestation-policy[.<profile>].json that merod applies at
 # `tee.kms.attestation`. Publishes mero-kms-v<version> only from a push to
 # master, and only when that tag does not exist yet; a manual dispatch builds
-# nothing (see scripts/release/kms/get-version-info.sh).
+# nothing (see scripts/release/kms/get-version-info.sh). It is published as a
+# candidate (a GitHub pre-release), as are mero-tee-v<version> and the umbrella
+# <version>; promote.yaml makes all three releases once staging ran them.
 #
 # Inference (docs/design/private-inference.md): `inference-image` builds the
 # GPU inference image per profile and measures it on an a3 (H100) TDX VM with
@@ -696,6 +698,9 @@ jobs:
           target_commitish: ${{ needs.prepare.outputs.target_commit }}
           make_latest: false
           draft: false
+          # A candidate. Only a promotion (promote.yaml) makes it a release,
+          # after staging ran it; the files never change.
+          prerelease: true
           body_path: release-assets/release-notes.md
           fail_on_unmatched_files: true
           files: |

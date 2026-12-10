@@ -1,0 +1,92 @@
+name: Promote mero-tee
+
+# Promotes a candidate (release process v3.2, platform line step 4): the node
+# images, the KMS images and their signed files that Release mero-tee and
+# Release mero-kms published as GitHub pre-releases, and that staging ran,
+# become releases unchanged. Nothing is built, signed or uploaded here.
+#
+# Dispatch it from the candidate's umbrella tag, after core promoted the merod
+# it bundles:
+#   gh workflow run promote.yaml --ref 2.3.170
+#
+# - `Promote - check the candidate` (scripts/release/promote/check-candidate.sh):
+#   the three releases are published, the tag is on master, and the bundled
+#   merod is a promoted core release.
+# - `Promote - release` waits in the `release-promotion` environment, whose
+#   required reviewers confirm staging ran the candidate, then makes the three
+#   releases non-pre-releases (Latest when highest) and checks their files did
+#   not change (scripts/release/promote/promote-candidate.sh).
+# - `Promote - catalog` writes production's row in compatibility-catalog.json.
+#
+# A candidate cut before this workflow existed has no promote.yaml at its tag
+# and cannot be promoted from it.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mero-tee-promotion
+  cancel-in-progress: false
+
+jobs:
+  promote-check:
+    name: Promote - check the candidate
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      state: ${{ steps.check.outputs.state }}
+      latest: ${{ steps.check.outputs.latest }}
+    steps:
+      - name: Checkout the candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check the candidate
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/release/promote/check-candidate.sh
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+
+      # The same verification a consumer runs: every trust asset of both
+      # families, against the master push runs that signed it.
+      - name: Verify the candidate's signed release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release/verify-release-assets.sh "${{ steps.check.outputs.version }}"
+
+  promote-release:
+    name: Promote - release
+    needs: promote-check
+    if: ${{ needs.promote-check.outputs.state == 'candidate' }}
+    runs-on: ubuntu-latest
+    # Set in the repository settings before the first promotion: required
+    # reviewers (the release owners), self-review prevented, and a deployment
+    # tag policy that admits only umbrella tags (`[0-9]*.[0-9]*.[0-9]*`).
+    environment: release-promotion
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Make the candidate a release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GHCR_PUSH_TOKEN || secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.promote-check.outputs.version }}
+          LATEST: ${{ needs.promote-check.outputs.latest }}
+        run: bash scripts/release/promote/promote-candidate.sh
+
+  # Also after a re-run that found the candidate already promoted, so a
+  # catalog write that failed is retried.
+  promote-catalog:
+    name: Promote - catalog
+    needs: [promote-check, promote-release]
+    if: ${{ !cancelled() && needs.promote-check.result == 'success' && (needs.promote-release.result == 'success' || needs.promote-check.outputs.state == 'promoted') }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/update-compatibility-catalog.yaml
