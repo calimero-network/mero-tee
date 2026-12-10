@@ -11,7 +11,7 @@ assets=(
   "artifacts/node-image-gcp-checksums.txt"
 )
 
-cert_identity_regex="^https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release-node-image-gcp.yaml@refs/heads/master$"
+cert_identity_regex="^https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release-node-image-gcp.yaml@refs/heads/(master|release/[0-9]+\.[0-9]+)$"
 cert_oidc_issuer="https://token.actions.githubusercontent.com"
 
 for asset in "${assets[@]}"; do

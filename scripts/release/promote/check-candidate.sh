@@ -4,7 +4,7 @@
 # A promotion runs from the umbrella tag X.Y.Z of a candidate (Use workflow
 # from: X.Y.Z). It is promotable when:
 #   - X.Y.Z, mero-tee-vX.Y.Z and mero-kms-vX.Y.Z are all published (not drafts);
-#   - the tag's commit is on master and carries imageVersion X.Y.Z;
+#   - the tag's commit is on master or release/X.Y and carries imageVersion X.Y.Z;
 #   - the merod it bundles (versions.json merodVersion) is a promoted core
 #     release: for a core candidate A.B.C-rc.N, the core release A.B.C exists,
 #     is not a pre-release, and is on the candidate's commit (core promotes the
@@ -42,13 +42,20 @@ if [[ "${image_version}" != "${version}" ]]; then
   exit 1
 fi
 
-# The tag's commit is on master.
-on_master="$(gh api "repos/${repo}/compare/${GITHUB_SHA}...master" --jq '.status')"
-if [[ "${on_master}" != "ahead" && "${on_master}" != "identical" ]]; then
-  echo "::error::${version} (${GITHUB_SHA}) is not on master (compare: ${on_master})."
+# The tag's commit is on master or on a release branch release/X.Y.
+on_branch=""
+for branch in master $(gh api --paginate "repos/${repo}/branches" --jq '.[].name | select(test("^release/[0-9]+\\.[0-9]+$"))'); do
+  status="$(gh api "repos/${repo}/compare/${GITHUB_SHA}...${branch}" --jq '.status' 2>/dev/null)" || status=unknown
+  if [[ "${status}" == "ahead" || "${status}" == "identical" ]]; then
+    on_branch="${branch}"
+    break
+  fi
+done
+if [[ -z "${on_branch}" ]]; then
+  echo "::error::${version} (${GITHUB_SHA}) is on neither master nor a release/X.Y branch."
   exit 1
 fi
-echo "${version} (${GITHUB_SHA}) is on master."
+echo "${version} (${GITHUB_SHA}) is on ${on_branch}."
 
 # Every release of the candidate is published; collect which are still pre-releases.
 left=0

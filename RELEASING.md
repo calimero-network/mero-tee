@@ -31,6 +31,15 @@ A failed run is re-run (it reuses its reservation while nothing is published). A
 cancelled while it waited for the lock is re-run the same way. A
 candidate that is dropped is never promoted; the next bump takes the next number.
 
+### Release branches
+
+A push of a version bump to `release/X.Y` cuts a candidate the same way: the number comes
+from the same allocation, and the images keep the release names (no `-dev` family). Its
+signatures name `refs/heads/release/X.Y`, which mdma and merod accept only once they pin
+`^refs/heads/(master|release/[0-9]+\.[0-9]+)$` (release process phase 0 item 14); until
+then a release-branch candidate cannot be booted or pinned. Release mero-kms refuses a node
+release of its number built on another branch (`check-node-release-commit.sh`).
+
 ## 2. Staging
 
 Staging's manager (`manager.staging.cloud.calimero.network`) pins the candidate:

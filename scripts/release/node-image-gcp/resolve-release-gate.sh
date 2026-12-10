@@ -2,6 +2,7 @@
 set -euo pipefail
 
 # Decide whether node-image release should proceed and resolve merod tag.
+# Outputs release_ref too: true on master and release/X.Y, the refs that publish.
 # Inputs: GITHUB_REF, GITHUB_EVENT_NAME, GH_TOKEN, mero-tee/versions.json.
 # Outputs (GITHUB_OUTPUT): run_pipeline, latest_merod_version, reason.
 
@@ -23,12 +24,21 @@ if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
   allow_non_master="true"
 fi
 
-if [[ "${GITHUB_REF}" != "refs/heads/master" && "${allow_non_master}" != "true" ]]; then
-  reason="Workflow is restricted to refs/heads/master; current ref is ${GITHUB_REF}."
+# A release ref: master, or a release branch release/X.Y (release process v3.2:
+# a frozen candidate's fixes and hotfixes are cut there, numbered from the same
+# allocation as master's).
+release_ref="false"
+if [[ "${GITHUB_REF}" == "refs/heads/master" || "${GITHUB_REF}" =~ ^refs/heads/release/[0-9]+\.[0-9]+$ ]]; then
+  release_ref="true"
+fi
+
+if [[ "${release_ref}" != "true" && "${allow_non_master}" != "true" ]]; then
+  reason="Workflow is restricted to refs/heads/master and refs/heads/release/X.Y; current ref is ${GITHUB_REF}."
   {
     echo "run_pipeline=${run_pipeline}"
     echo "latest_merod_version=${latest_merod_version}"
     echo "reason=${reason}"
+    echo "release_ref=${release_ref}"
   } >> "${GITHUB_OUTPUT}"
   exit 0
 fi
@@ -74,8 +84,8 @@ for required_asset in \
 done
 
 run_pipeline="true"
-if [[ "${GITHUB_REF}" == "refs/heads/master" ]]; then
-  reason="Detected mero-tee/versions.json change on master."
+if [[ "${release_ref}" == "true" ]]; then
+  reason="Detected mero-tee/versions.json change on ${GITHUB_REF#refs/heads/}."
 else
   reason="Manual workflow_dispatch run enabled on non-master ref ${GITHUB_REF}."
 fi
@@ -84,4 +94,5 @@ fi
   echo "run_pipeline=${run_pipeline}"
   echo "latest_merod_version=${latest_merod_version}"
   echo "reason=${reason}"
+  echo "release_ref=${release_ref}"
 } >> "${GITHUB_OUTPUT}"

@@ -27,6 +27,6 @@ done
 
 cosign verify-blob \
   --bundle "${bundle}" \
-  --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release-node-image-gcp.yaml@refs/heads/master$" \
+  --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release-node-image-gcp.yaml@refs/heads/(master|release/[0-9]+\.[0-9]+)$" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   "${policy}"

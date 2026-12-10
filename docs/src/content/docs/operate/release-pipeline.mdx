@@ -169,8 +169,8 @@ the image can change what it releases keys to.
 
 ## Node-image release — `release-node-image-gcp.yaml`
 
-Workflow name **Release mero-tee**. Triggers: push to `master` touching
-`mero-tee/versions.json`; plus `workflow_dispatch`.
+Workflow name **Release mero-tee**. Triggers: push to `master` or `release/*`
+touching `mero-tee/versions.json`; plus `workflow_dispatch`.
 
 <Steps>
 
@@ -251,7 +251,11 @@ serial console. The staging probe collects the same way.
 :::
 
 **Dispatching from a branch builds and measures, and publishes nothing.**
-Publishing runs only on `master`. Off `master`, images are named
+Publishing runs only on `master` and on release branches `release/X.Y`, whose
+pushes cut candidates exactly like `master`'s: the release name and family, a
+number from the same allocation, signatures whose identity names that branch
+(the verifiers here accept `refs/heads/(master|release/[0-9]+\.[0-9]+)`).
+Elsewhere, images are named
 `…-<version>-d<run number>-<attempt>` in a separate `merotee-ubuntu-questing-<profile>-dev`
 family (`release-image-name.sh`). Such a build never replaces an existing image,
 and the image is deleted at the end of the run.

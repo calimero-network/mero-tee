@@ -33,6 +33,11 @@ for var in GITHUB_REPOSITORY GITHUB_SHA GITHUB_OUTPUT; do
   fi
 done
 
+if [[ -n "${GITHUB_REF:-}" && "${GITHUB_REF}" != "refs/heads/master" && ! "${GITHUB_REF}" =~ ^refs/heads/release/[0-9]+\.[0-9]+$ ]]; then
+  echo "::error::Only master and release/X.Y publish; ${GITHUB_REF} does not allocate a number."
+  exit 1
+fi
+
 version="$(jq -er '.imageVersion' mero-tee/versions.json)"
 if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "::error::versions.json imageVersion '${version}' is not X.Y.Z"

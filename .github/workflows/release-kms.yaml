@@ -7,7 +7,7 @@ name: Release mero-kms
 # MRTD/RTMR0-3 become the KMS allowlist of the signed
 # kms-attestation-policy[.<profile>].json that merod applies at
 # `tee.kms.attestation`. Publishes mero-kms-v<version> only from a push to
-# master, and only when that tag does not exist yet; a manual dispatch builds
+# master or release/X.Y, and only when that tag does not exist yet; a manual dispatch builds
 # nothing (see scripts/release/kms/get-version-info.sh). It is published as a
 # candidate (a GitHub pre-release), as are mero-tee-v<version> and the umbrella
 # <version>; promote.yaml makes all three releases once staging ran them.
@@ -34,6 +34,7 @@ on:
   push:
     branches:
       - master
+      - "release/*"
     paths:
       - Cargo.toml
       - "mero-kms/Cargo.toml"
@@ -119,7 +120,7 @@ jobs:
   node-policy:
     name: Wait for the node release
     needs: prepare
-    if: ${{ github.ref == 'refs/heads/master' && needs.prepare.outputs.publish_release == 'true' }}
+    if: ${{ needs.prepare.outputs.publish_release == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -136,6 +137,14 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: bash scripts/release/kms/wait-for-node-release.sh
 
+      # With master and release/X.Y both publishing, the node release of this
+      # number must come from this branch: its commit is this one or behind it.
+      - name: Check the node release is from this branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_TAG: mero-tee-v${{ needs.prepare.outputs.version }}
+        run: bash scripts/release/kms/check-node-release-commit.sh
+
       - name: Upload node policy
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -146,7 +155,7 @@ jobs:
   build-binary:
     name: Build mero-kms
     needs: prepare
-    if: ${{ github.ref == 'refs/heads/master' && needs.prepare.outputs.publish_release == 'true' }}
+    if: ${{ needs.prepare.outputs.publish_release == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -176,7 +185,7 @@ jobs:
   inference-image:
     name: Build and measure inference image (${{ matrix.profile }})
     needs: prepare
-    if: ${{ github.ref == 'refs/heads/master' && needs.prepare.outputs.publish_release == 'true' && vars.INFERENCE_RELEASE == 'true' }}
+    if: ${{ needs.prepare.outputs.publish_release == 'true' && vars.INFERENCE_RELEASE == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     # Best effort: see the header. Nothing waits on its success.
@@ -376,7 +385,7 @@ jobs:
     name: Build and probe KMS image (${{ matrix.profile }})
     needs: [prepare, node-policy, build-binary]
     if: >-
-      ${{ !cancelled() && github.ref == 'refs/heads/master' &&
+      ${{ !cancelled() &&
           needs.prepare.outputs.publish_release == 'true' &&
           needs.node-policy.result == 'success' && needs.build-binary.result == 'success' }}
     runs-on: ubuntu-24.04
@@ -605,7 +614,7 @@ jobs:
     # Explicit results rather than the implicit success(): this runs after the
     # best-effort, opt-in inference-image, whatever it concluded.
     if: >-
-      ${{ !cancelled() && github.ref == 'refs/heads/master' &&
+      ${{ !cancelled() &&
           needs.prepare.outputs.publish_release == 'true' &&
           needs.node-policy.result == 'success' && needs.build-binary.result == 'success' &&
           needs.kms-image.result == 'success' }}

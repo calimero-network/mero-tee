@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - master
+      - "release/*"
     paths:
       - "mero-tee/versions.json"
   workflow_dispatch:
@@ -42,7 +43,9 @@ env:
   CI_LOG_VERBOSITY: ${{ github.event_name == 'workflow_dispatch' && inputs.log_verbosity || 'compact' }}
   # Off master, images are named apart and put in a "-dev" family, so a branch
   # build can neither replace a released image nor be booted by mdma. See
-  # scripts/release/mkosi/release-image-name.sh.
+  # scripts/release/mkosi/release-image-name.sh. profile_pipeline narrows this
+  # to the build's own decision: no suffix exactly when it publishes, which is
+  # master and release/X.Y once the number is allocated.
   # Short on purpose: GCP image names stop at 63 characters, and the longest
   # released name is 53.
   IMAGE_SUFFIX: ${{ github.ref != 'refs/heads/master' && format('-d{0}-{1}', github.run_number, github.run_attempt) || '' }}
@@ -135,7 +138,7 @@ jobs:
       # A published number is refused, so nothing replaces a published image.
       - name: Allocate the image number
         id: allocate
-        if: ${{ steps.release_gate.outputs.run_pipeline == 'true' && github.ref == 'refs/heads/master' }}
+        if: ${{ steps.release_gate.outputs.run_pipeline == 'true' && steps.release_gate.outputs.release_ref == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GHCR_PUSH_TOKEN || secrets.GITHUB_TOKEN }}
         run: bash scripts/release/node-image-gcp/allocate-image-version.sh
@@ -158,6 +161,10 @@ jobs:
     if: ${{ needs.preflight.outputs.run_pipeline == 'true' }}
     env:
       GATED_MEROD_VERSION: ${{ needs.preflight.outputs.latest_merod_version }}
+      # A release-branch build (release/X.Y) is a candidate like master's: it
+      # keeps the release name and family instead of the "-dev" ones. Only a run
+      # that allocated its number publishes, so only it goes without a suffix.
+      IMAGE_SUFFIX: ${{ needs.preflight.outputs.publish != 'true' && format('-d{0}-{1}', github.run_number, github.run_attempt) || '' }}
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
       # The log-auth check needs a node that ships over plain http to the
       # receiver. configure_vector.sh allows that only on the debug profiles:

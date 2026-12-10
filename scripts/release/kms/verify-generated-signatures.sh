@@ -4,7 +4,7 @@ set -euo pipefail
 # Verify all generated KMS signatures/certificates against workflow identity.
 # Inputs: GH_REPOSITORY and COSIGN_CERTIFICATE_OIDC_ISSUER.
 
-cert_identity_regex="^https://github.com/${GH_REPOSITORY}/.github/workflows/release-kms.yaml@refs/heads/master$"
+cert_identity_regex="^https://github.com/${GH_REPOSITORY}/.github/workflows/release-kms.yaml@refs/heads/(master|release/[0-9]+\.[0-9]+)$"
 signed_assets=(
   artifacts/*.tar.gz
   release-assets/kms-checksums.txt
