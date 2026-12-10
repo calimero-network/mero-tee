@@ -176,6 +176,12 @@ jobs:
         shell: bash
         run: scripts/ci/tests/allocate-image-version-test.sh
 
+      # Release mero-kms publishes until its release is published, over a failed run's draft.
+      - name: Check the KMS release publishes over a draft
+        id: kms_get_version_info_test
+        shell: bash
+        run: scripts/ci/tests/kms-get-version-info-test.sh
+
       # Secrets must be CREATED restricted, not created loose and tightened.
       # None of these units set `UMask=`, so systemd's default 0022 makes a
       # token 0644 and a later `chmod` closes the window only after the secret
@@ -452,6 +458,7 @@ jobs:
             --checks-line "- KMS allowlists verified and well-formed: ${{ steps.kms_node_allowlist_test.outcome }}" \
             --checks-line "- release image name test: ${{ steps.release_image_name_test.outcome }}" \
             --checks-line "- image-number allocation test: ${{ steps.allocate_image_version_test.outcome }}" \
+            --checks-line "- KMS release publishes over a draft: ${{ steps.kms_get_version_info_test.outcome }}" \
             --checks-line "- token files created under umask: ${{ steps.secret_umask_test.outcome }}" \
             --checks-line "- data disk mounted before use: ${{ steps.data_disk_test.outcome }}" \
             --checks-line "- recovery and backup disks mounted safely: ${{ steps.app_disks_test.outcome }}" \
