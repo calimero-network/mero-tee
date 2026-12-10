@@ -697,7 +697,9 @@ jobs:
           tag_name: ${{ needs.prepare.outputs.kms_release_tag }}
           target_commitish: ${{ needs.prepare.outputs.target_commit }}
           make_latest: false
-          draft: false
+          # Releases are immutable once published, so the files go onto a draft;
+          # the next step publishes it.
+          draft: true
           # A candidate. Only a promotion (promote.yaml) makes it a release,
           # after staging ran it; the files never change.
           prerelease: true
