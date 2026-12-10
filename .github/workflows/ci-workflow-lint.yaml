@@ -369,11 +369,19 @@ jobs:
 
       # The umbrella release VERSION is created published (a draft is invisible
       # to the other release workflow, which then made a second release), its
-      # orphan drafts are deleted, and it becomes Latest once both components are.
-      - name: Check the umbrella release is published and Latest
+      # orphan drafts are deleted, and it is a candidate: a pre-release, never
+      # Latest (only promote.yaml moves Latest).
+      - name: Check the umbrella release is published as a candidate
         id: umbrella_release_test
         shell: bash
         run: scripts/ci/tests/umbrella-release-test.sh
+
+      # A promotion (promote.yaml) only flips prerelease and make_latest on the
+      # candidate's releases: no upload, delete or re-tag.
+      - name: Check a promotion only flips the release flags
+        id: promote_candidate_test
+        shell: bash
+        run: scripts/ci/tests/promote-candidate-test.sh
 
       # Releases accept TCB status `outofdate` only while GCP's TDX hosts report
       # it; the first probe that reports `uptodate` must fail the release and
@@ -462,7 +470,8 @@ jobs:
             --checks-line "- KMS identity only after a release attestation: ${{ steps.kms_identity_gate_test.outcome }}" \
             --checks-line "- probes read a merod 1.0 release attestation: ${{ steps.node_release_attestation_test.outcome }}" \
             --checks-line "- release names the attested merod: ${{ steps.merod_release_provenance_test.outcome }}" \
-            --checks-line "- umbrella release published and Latest: ${{ steps.umbrella_release_test.outcome }}" \
+            --checks-line "- umbrella release published as a candidate: ${{ steps.umbrella_release_test.outcome }}" \
+            --checks-line "- promotion only flips release flags: ${{ steps.promote_candidate_test.outcome }}" \
             --checks-line "- log-auth probe verdicts: ${{ steps.log_auth_probe_test.outcome }}" \
             --checks-line "- probe VM create retry: ${{ steps.gcp_create_instance_test.outcome }}" \
             --checks-line "- image build inputs pinned by sha256: ${{ steps.build_inputs_pinned_test.outcome }}" \

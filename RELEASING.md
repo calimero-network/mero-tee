@@ -51,7 +51,8 @@ gh workflow run promote.yaml -R calimero-network/mero-tee --ref X.Y.Z
   verifies every signed asset (`scripts/release/verify-release-assets.sh`).
 - `Promote - release` waits in the `release-promotion` environment. A second release
   owner approves it after checking staging ran the candidate. It makes the three
-  releases non-pre-releases (the umbrella Latest when it is the highest) and fails if
+  releases non-pre-releases, setting only `prerelease=false` and an explicit `make_latest`
+  (the umbrella Latest when it is the highest), never uploading, and fails if
   any asset digest changed. Signatures still name the master push run that built them.
 - `Promote - catalog` writes production's row in `compatibility-catalog.json`.
 

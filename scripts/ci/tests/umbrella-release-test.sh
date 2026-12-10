@@ -6,8 +6,8 @@
 #     other release workflow could not see it and made a second release)
 #   * losing the create race to the other workflow is success
 #   * drafts named VERSION, left by that race, are deleted
-#   * it becomes Latest once mero-kms-vVERSION and mero-tee-vVERSION are both
-#     published, and only if no higher umbrella version is published
+#   * it is a candidate: created as a pre-release and never made Latest; only
+#     promote.yaml makes it a release and moves Latest
 #
 # Usage: scripts/ci/tests/umbrella-release-test.sh
 set -euo pipefail
@@ -60,20 +60,23 @@ fresh() {
   : >"$S/drafts"
 }
 
-# Both components published, no umbrella yet: created published, made Latest.
+# Both components published, no umbrella yet: created published, as a
+# candidate (a pre-release, not Latest).
 fresh created
 printf '2.3.129\nmero-kms-v2.3.130\nmero-tee-v2.3.130\n' >"$S/published"
 run 2.3.130
 grep -qx 2.3.130 "$S/published" || fail "the umbrella was not created"
 [[ ! -f "$S/violations" ]] || fail "the umbrella was created as a draft"
-[[ "$(cat "$S/latest" 2>/dev/null)" == 2.3.130 ]] || fail "2.3.130 was not made Latest: $(cat "$S/out")"
+grep -q '^release create 2.3.130 .*--prerelease.*--latest=false' "$S/calls" || fail "the umbrella was not created as a candidate: $(grep 'release create' "$S/calls")"
+[[ ! -f "$S/latest" ]] || fail "a candidate was made Latest"
+grep -q "Candidate 2.3.130 is complete" "$S/out" || fail "the complete candidate was not reported: $(cat "$S/out")"
 
 # Only one component published so far: umbrella yes, Latest not yet.
 fresh half
 printf 'mero-kms-v2.3.131\n' >"$S/published"
 run 2.3.131
 grep -qx 2.3.131 "$S/published" || fail "the umbrella was not created"
-[[ ! -f "$S/latest" ]] || fail "Latest moved before both components were published"
+[[ ! -f "$S/latest" ]] || fail "a candidate was made Latest"
 
 # The other workflow created it first; its leftover draft is deleted.
 fresh race
@@ -82,13 +85,6 @@ printf '427871982 2.3.130\n415005027 2.3.119\n' >"$S/drafts"
 touch "$S/lose_race"
 run 2.3.130
 [[ "$(cat "$S/deleted" 2>/dev/null)" == 427871982 ]] || fail "deleted $(cat "$S/deleted" 2>/dev/null || echo nothing), wanted only the 2.3.130 draft"
-[[ "$(cat "$S/latest" 2>/dev/null)" == 2.3.130 ]] || fail "2.3.130 was not made Latest after losing the race"
+[[ ! -f "$S/latest" ]] || fail "a candidate was made Latest after losing the race"
 
-# A rerun of an older version never takes Latest back.
-fresh older
-printf '2.3.130\nmero-kms-v2.3.128\nmero-tee-v2.3.128\n' >"$S/published"
-run 2.3.128
-[[ ! -f "$S/latest" ]] || fail "an older version took Latest"
-grep -q "2.3.130 is newer" "$S/out" || fail "no reason given: $(cat "$S/out")"
-
-echo "PASS: the umbrella release is published, de-duplicated and Latest"
+echo "PASS: the umbrella release is published as a candidate and de-duplicated"

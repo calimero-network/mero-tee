@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Promote candidate VERSION: mero-tee-vVERSION, mero-kms-vVERSION and the
-# umbrella VERSION stop being GitHub pre-releases. Nothing is rebuilt, re-signed
-# or re-uploaded: the files, their Sigstore bundles (which name the push run on
+# umbrella VERSION stop being GitHub pre-releases. Each release gets one PATCH
+# that sets only `prerelease=false` and an explicit `make_latest`. Nothing is
+# rebuilt, re-signed or uploaded: the files, their Sigstore bundles (which name the push run on
 # master that built them, as merod and mdma require) and the images are the
 # ones staging ran. The asset digests are read before and after, and the run
 # fails if they differ.
@@ -39,12 +40,16 @@ for tag in "${tags[@]}"; do
     echo "${tag} is a release already."
     continue
   fi
+  make_latest=false
   if [[ "${tag}" == "${VERSION}" && "${LATEST}" == "true" ]]; then
-    gh release edit "${tag}" --repo "${repo}" --prerelease=false --latest
-  else
-    gh release edit "${tag}" --repo "${repo}" --prerelease=false --latest=false
+    make_latest=true
   fi
-  echo "${tag} is now a release."
+  # Only the two flags, always both: an immutable release accepts this (its
+  # tag and assets are locked; adding or deleting an asset is refused).
+  id="$(gh api "repos/${repo}/releases/tags/${tag}" --jq '.id')"
+  gh api -X PATCH "repos/${repo}/releases/${id}" \
+    -F prerelease=false -f "make_latest=${make_latest}" --jq '"\(.tag_name): prerelease=\(.prerelease)"'
+  echo "${tag} is now a release (make_latest=${make_latest})."
 done
 
 after="$(digests)"

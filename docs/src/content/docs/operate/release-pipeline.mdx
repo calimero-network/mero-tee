@@ -329,7 +329,9 @@ promoted the merod it bundles:
   (`verify-release-assets.sh`).
 - **Promote - release** runs in the `release-promotion` environment, whose
   required reviewers confirm staging ran the candidate. It makes the three
-  releases non-pre-releases, the umbrella Latest when it is the highest, and
+  releases non-pre-releases with one PATCH each that sets only `prerelease=false`
+  and an explicit `make_latest` (the umbrella `true` when it is the highest;
+  immutable releases accept exactly this, and refuse any asset or tag change), and
   fails if any asset digest changed (`promote-candidate.sh`). Nothing is
   rebuilt or re-signed: the bundles still name the `master` push run that built
   the files, which is what merod and mdma accept.
