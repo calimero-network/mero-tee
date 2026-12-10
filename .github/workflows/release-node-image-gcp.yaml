@@ -1088,6 +1088,9 @@ jobs:
           # commit whenever master moved during the build.
           target_commitish: ${{ github.sha }}
           make_latest: false
+          # Releases are immutable once published, so the files go onto a draft;
+          # the next step publishes it.
+          draft: true
           # A candidate. Only a promotion (promote.yaml) makes it a release,
           # after staging ran it; the files never change.
           prerelease: true
@@ -1110,6 +1113,12 @@ jobs:
             artifacts/node-image-gcp-checksums.txt.sig
             artifacts/node-image-gcp-checksums.txt.pem
             artifacts/node-image-gcp-checksums.txt.bundle.json
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GHCR_PUSH_TOKEN || secrets.GITHUB_TOKEN }}
+          TAG: mero-tee-v${{ needs.preflight.outputs.image_version }}
+        run: gh release edit "${TAG}" --repo "${{ github.repository }}" --draft=false
 
       - name: Smoke test published release assets
         env:

@@ -232,6 +232,7 @@ Workflow name **Release mero-tee**. Triggers: push to `master` touching
    measurements) with `assemble-published-mrtd-payload.sh`, generate the SBOM,
    cosign-sign the assets (`.sig` + `.pem` + `.bundle.json`), and publish the GitHub release
    `mero-tee-v<version>` as a pre-release (a candidate).
+   The assets go onto a draft that is then published, because a published release is immutable and refuses new assets.
 
 </Steps>
 
