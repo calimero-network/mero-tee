@@ -17,6 +17,9 @@ name: Promote mero-tee
 #   releases non-pre-releases (Latest when highest) and checks their files did
 #   not change (scripts/release/promote/promote-candidate.sh).
 # - `Promote - catalog` writes production's row in compatibility-catalog.json.
+# - `Promote - propose the production pin in core` (propose-core-pin.yaml)
+#   opens the core PR that writes releases/production.yaml, once mero-tee-vN
+#   and mero-kms-vN are releases. Merging it runs core's pin.yml.
 #
 # A candidate cut before this workflow existed has no promote.yaml at its tag
 # and cannot be promoted from it.
@@ -90,3 +93,19 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/update-compatibility-catalog.yaml
+
+  # The production pin (release process v3.2, platform line): after the release
+  # and the catalog, propose releases/production.yaml in core. It refuses unless
+  # mero-tee-vN and mero-kms-vN are releases (scripts/release/propose-core-pin.sh).
+  promote-pin:
+    name: Promote - propose the production pin in core
+    needs: [promote-check, promote-release, promote-catalog]
+    if: ${{ !cancelled() && needs.promote-check.result == 'success' && (needs.promote-release.result == 'success' || needs.promote-check.outputs.state == 'promoted') && needs.promote-catalog.result == 'success' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/propose-core-pin.yaml
+    with:
+      mode: promote
+      version: ${{ needs.promote-check.outputs.version }}
+    secrets:
+      RELEASE_PINS_APP_PRIVATE_KEY: ${{ secrets.RELEASE_PINS_APP_PRIVATE_KEY }}

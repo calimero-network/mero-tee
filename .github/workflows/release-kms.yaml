@@ -747,3 +747,21 @@ jobs:
             --result-line "- ${result_line}" \
             --artifacts-line "- Release assets uploaded to ${{ needs.prepare.outputs.kms_release_tag }}; images merotee-kms-<profile>-<version>" \
             --next-line "- Deploy the KMS cluster from the released images; nodes verify it with kms-attestation-policy.json."
+
+  # The staging pin (release process v3.2, platform line): once the candidate is
+  # fully published, propose releases/staging.yaml in core. Release mero-tee
+  # calls the same workflow; whichever finishes last proposes.
+  propose-staging-pin:
+    name: Propose the staging pin in core
+    needs: [prepare, release-metadata]
+    # Explicit: release-metadata runs after a failed best-effort inference-image,
+    # and the implicit success() would then skip this.
+    if: ${{ !cancelled() && needs.release-metadata.result == 'success' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/propose-core-pin.yaml
+    with:
+      mode: stage
+      version: ${{ needs.prepare.outputs.version }}
+    secrets:
+      RELEASE_PINS_APP_PRIVATE_KEY: ${{ secrets.RELEASE_PINS_APP_PRIVATE_KEY }}

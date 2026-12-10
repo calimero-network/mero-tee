@@ -26,6 +26,14 @@ On merge:
 - **Release mero-kms** (`release-kms.yaml`) builds and probes the KMS images and
   publishes `mero-kms-vX.Y.Z` as a pre-release; the umbrella `X.Y.Z` is a pre-release too.
 - Latest does not move and `compatibility-catalog.json` does not change.
+- The release workflow that finishes last, when `X.Y.Z`, `mero-tee-vX.Y.Z` and
+  `mero-kms-vX.Y.Z` are all published, proposes the staging pin in core
+  (`propose-core-pin.yaml`, `scripts/release/propose-core-pin.sh`). It runs core's
+  `scripts/release/pins.py stage` on core master and opens the PR
+  `chore(pins): stage mero-tee X.Y.Z with core A.B.C-rc.K on staging` from
+  `chore/pins-staging-X.Y.Z`. A second run updates that PR. If staging already has it,
+  or staging is frozen on another branch, it only leaves a notice. Merging the PR runs
+  core's `pin.yml`.
 
 A failed run is re-run (it reuses its reservation while nothing is published). A run
 cancelled while it waited for the lock is re-run the same way. A
@@ -36,6 +44,7 @@ candidate that is dropped is never promoted; the next bump takes the next number
 Staging's manager (`manager.staging.cloud.calimero.network`) pins the candidate:
 operator console, Releases, pin `X.Y.Z` (`POST /api/ops/releases/X.Y.Z/approve` pins it and
 schedules the rollout). Each mdma has its own database, so this pin is staging's only.
+This manual pin stays until core's `pin.yml` applies the staging pin PR above.
 Production's manager lists the candidate too, but must not pin it before promotion.
 
 ## 3. Promote
@@ -55,11 +64,20 @@ gh workflow run promote.yaml -R calimero-network/mero-tee --ref X.Y.Z
   (the umbrella Latest when it is the highest), never uploading, and fails if
   any asset digest changed. Signatures still name the master push run that built them.
 - `Promote - catalog` writes production's row in `compatibility-catalog.json`.
+- `Promote - propose the production pin in core` checks that `mero-tee-vX.Y.Z` and
+  `mero-kms-vX.Y.Z` are releases, runs core's `pins.py promote`, and opens the PR
+  `chore(pins): promote mero-tee X.Y.Z with core A.B.C to production` from
+  `chore/pins-production-X.Y.Z`. Merging it runs core's `pin.yml`.
 
-Then pin `X.Y.Z` in production's manager. A re-run of a half-finished promotion resumes it.
+Until core's `pin.yml` pins it, pin `X.Y.Z` in production's manager by hand. A re-run of a
+half-finished promotion resumes it.
 
 ## Settings this needs
 
 - Environment `release-promotion`: required reviewers (the release owners), prevent
   self-review, deployment tag policy `[0-9]*.[0-9]*.[0-9]*`.
 - `RELEASE_TOKEN` must be able to create tags (the reservation) and edit releases.
+- The pin proposals: a GitHub App installed on `calimero-network/core` only, with
+  contents: write and pull requests: write. Its App ID in the variable
+  `RELEASE_PINS_APP_ID` and its private key in the secret `RELEASE_PINS_APP_PRIVATE_KEY`
+  of this repository. Core must have `scripts/release/pins.py` on master.
