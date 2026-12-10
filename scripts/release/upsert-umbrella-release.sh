@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Create or update the consolidated top-level release `VERSION` that links the
-# component releases mero-kms-vVERSION and mero-tee-vVERSION, and make it the
-# repository's Latest release once both components are published.
+# component releases mero-kms-vVERSION and mero-tee-vVERSION.
 #
 # Release mero-kms and Release mero-tee run concurrently on the same version
 # bump and both call this. The umbrella is created published, never as a
@@ -10,8 +9,10 @@
 # behind for good: an immutable release has taken its tag (2.3.11 ... 2.3.130).
 # Drafts named VERSION left by that race are deleted here.
 #
-# Component releases stay `--latest=false`: Latest is the umbrella of the
-# highest version whose two components are published.
+# All three are candidates: GitHub pre-releases, never Latest. The tag VERSION
+# usually exists already: Release mero-tee reserved the number with it
+# (node-image-gcp/allocate-image-version.sh). Only a promotion (promote.yaml,
+# after staging ran the candidate) makes them releases and moves Latest.
 #
 # Inputs: VERSION, TARGET_COMMIT, GITHUB_REPOSITORY.
 set -euo pipefail
@@ -45,6 +46,7 @@ if ! published "${VERSION}"; then
     --title "${VERSION}" \
     --notes-file "${notes_file}" \
     --target "${TARGET_COMMIT}" \
+    --prerelease \
     --latest=false; then
     if published "${VERSION}"; then
       echo "::notice::Umbrella release ${VERSION} was created concurrently by the other release workflow."
@@ -67,22 +69,6 @@ gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
       echo "::warning::could not delete orphan draft release ${id}"
   done
 
-if ! published "${kms_tag}" || ! published "${tee_tag}"; then
-  echo "Not marking ${VERSION} Latest yet: ${kms_tag} and ${tee_tag} are not both published."
-  exit 0
-fi
-
-# Latest only moves forward: an older version's rerun never takes it back.
-highest="$(
-  gh release list --repo "${GITHUB_REPOSITORY}" --exclude-drafts --limit 200 --json tagName --jq '.[].tagName' |
-    { grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1
-)"
-if [[ "${highest}" != "${VERSION}" ]]; then
-  echo "Not marking ${VERSION} Latest: ${highest} is newer."
-  exit 0
-fi
-if gh release edit "${VERSION}" --repo "${GITHUB_REPOSITORY}" --latest; then
-  echo "Marked ${VERSION} as the Latest release."
-else
-  echo "::warning::could not mark ${VERSION} as the Latest release"
+if published "${kms_tag}" && published "${tee_tag}"; then
+  echo "Candidate ${VERSION} is complete: ${kms_tag} and ${tee_tag} are published. Promote it with promote.yaml once staging ran it."
 fi

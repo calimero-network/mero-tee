@@ -51,10 +51,20 @@ jobs:
   preflight:
     name: Workflow preflight
     runs-on: ubuntu-latest
+    # The image-number lock (release process v3.2, phase 0 item 15): one
+    # allocation at a time across every ref, so two runs cannot reserve the
+    # same number. Only this job holds it; the build runs outside it.
+    concurrency:
+      group: mero-tee-image-number
+      cancel-in-progress: false
     permissions:
-      contents: read
+      # Creating the umbrella tag that reserves the number.
+      contents: write
     outputs:
       run_pipeline: ${{ steps.release_gate.outputs.run_pipeline }}
+      # true: this run publishes a candidate (a push or dispatch on master that
+      # reserved its number). false: a branch build, measured and deleted.
+      publish: ${{ steps.allocate.outputs.allocation != '' }}
       latest_merod_version: ${{ steps.release_gate.outputs.latest_merod_version }}
       image_version: ${{ steps.version_manifest.outputs.image_version }}
       gate_reason: ${{ steps.release_gate.outputs.reason }}
@@ -71,6 +81,7 @@ jobs:
           bash -n scripts/release/mkosi/release-image-name.sh
           bash -n scripts/release/verify-node-image-gcp-release-assets.sh
           bash -n scripts/release/node-image-gcp/resolve-release-gate.sh
+          bash -n scripts/release/node-image-gcp/allocate-image-version.sh
           bash -n scripts/release/node-image-gcp/resolve-image-vm-parameters.sh
           bash -n scripts/release/node-image-gcp/sweep-attestation-resources.sh
           bash -n scripts/release/node-image-gcp/assemble-published-mrtd-payload.sh
@@ -119,6 +130,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/release/node-image-gcp/resolve-release-gate.sh
 
+      # Before anything is built: the number must be above every number a
+      # release has taken, and is reserved by the umbrella tag at this commit.
+      # A published number is refused, so nothing replaces a published image.
+      - name: Allocate the image number
+        id: allocate
+        if: ${{ steps.release_gate.outputs.run_pipeline == 'true' && github.ref == 'refs/heads/master' }}
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GHCR_PUSH_TOKEN || secrets.GITHUB_TOKEN }}
+        run: bash scripts/release/node-image-gcp/allocate-image-version.sh
+
       - name: Report release gate decision
         run: |
           {
@@ -127,6 +148,7 @@ jobs:
             echo "- Latest merod release: ${{ steps.release_gate.outputs.latest_merod_version }}"
             echo "- Run pipeline: ${{ steps.release_gate.outputs.run_pipeline }}"
             echo "- Reason: ${{ steps.release_gate.outputs.reason }}"
+            echo "- Image number: ${{ steps.allocate.outputs.image_version || 'not allocated (branch build)' }} (${{ steps.allocate.outputs.allocation || 'n/a' }})"
           } >> "${GITHUB_STEP_SUMMARY}"
 
   profile_pipeline:
@@ -949,7 +971,7 @@ jobs:
     name: Cleanup attestation resources
     runs-on: ubuntu-latest
     needs: [preflight, profile_pipeline]
-    if: ${{ always() && needs.preflight.outputs.run_pipeline == 'true' && github.ref == 'refs/heads/master' }}
+    if: ${{ always() && needs.preflight.outputs.run_pipeline == 'true' && needs.preflight.outputs.publish == 'true' }}
     permissions:
       contents: read
       id-token: write
@@ -1005,7 +1027,7 @@ jobs:
     name: Publish profile MRTDs
     runs-on: ubuntu-latest
     needs: [preflight, profile_pipeline, cleanup_attestation_resources]
-    if: ${{ needs.preflight.outputs.run_pipeline == 'true' && github.ref == 'refs/heads/master' }}
+    if: ${{ needs.preflight.outputs.run_pipeline == 'true' && needs.preflight.outputs.publish == 'true' }}
     permissions:
       actions: write
       contents: write
@@ -1066,6 +1088,9 @@ jobs:
           # commit whenever master moved during the build.
           target_commitish: ${{ github.sha }}
           make_latest: false
+          # A candidate. Only a promotion (promote.yaml) makes it a release,
+          # after staging ran it; the files never change.
+          prerelease: true
           body_path: artifacts/release-notes.md
           fail_on_unmatched_files: true
           files: |

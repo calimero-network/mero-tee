@@ -75,10 +75,15 @@ All detailed documentation lives in the **[Documentation](https://calimero-netwo
 
 ## Release Process
 
-1. Merge version bump PR (`Cargo.toml` and `mero-tee/versions.json` aligned)
-2. Node release runs first; KMS release waits, then creates draft
-3. Human reviews and publishes KMS draft release
-4. `update-compatibility-catalog` workflow updates `compatibility-catalog.json`
+Cut, staging, promote; see [RELEASING.md](RELEASING.md).
+
+1. Merge a version bump to `master` (`mero-kms/Cargo.toml` and `mero-tee/versions.json` aligned).
+   Release mero-tee allocates the number under a lock, then both release workflows publish a
+   **candidate**: `X.Y.Z`, `mero-tee-vX.Y.Z` and `mero-kms-vX.Y.Z` as GitHub pre-releases.
+2. Staging's mdma pins and runs the candidate.
+3. `promote.yaml`, dispatched from the tag `X.Y.Z` and approved in the `release-promotion`
+   environment, makes the same files releases and writes production's row in
+   `compatibility-catalog.json`.
 
 Two artifact families per version:
 - **mero-kms-vX.Y.Z**: KMS binaries, attestation policies, compatibility map, Sigstore signatures
