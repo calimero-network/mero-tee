@@ -1786,7 +1786,7 @@ attest_serve_unit() {
 # --job-node, so its settings go to merod.env beside the TEE release it attests
 # itself with, and a drop-in drops the metrics address the unit always sets.
 job_node_settings() {
-  local key stray=() JOB_NODE_ID JOB_CLUSTER
+  local key stray=() JOB_NODE_ID JOB_CLUSTER JOB_SLOTS
   [[ -n "${TEE_RELEASE_VERSION:-}" ]] || fatal "job-node needs tee-release-version: \
 a TDX job node attests itself against that release."
   for key in kms-url kms-identity peers bootstrap "${GOVERNANCE_KEYS[@]}"; do
@@ -1801,6 +1801,9 @@ and job-node=true is set: the manager is creating a replica and a job node at on
 from its cluster, and merod's default (dev) would name another. Set cluster on the instance."
   [[ "$JOB_CLUSTER" =~ ^${CLUSTER_RE}$ ]] \
     || fatal "instance metadata 'cluster' is not a valid value for merod --cluster"
+  JOB_SLOTS="$(get_meta job-slots)"
+  [[ -z "$JOB_SLOTS" || "$JOB_SLOTS" =~ ^[1-9][0-9]{0,2}$ ]] \
+    || fatal "instance metadata 'job-slots' must be an integer from 1 to 999"
   for key in public-url rp-id origins ops-token-sha256 registry-url apps-domain peer-profiles peer-min-release replicas outbound-hosts; do
     [[ -z "$(get_meta "$key")" ]] || stray+=("$key")
   done
@@ -1810,6 +1813,9 @@ from its cluster, and merod's default (dev) would name another. Set cluster on t
     printf 'MEROD_CLUSTER_IDENTITY="%s"\n' "$JOB_CLUSTER_IDENTITY"
     printf 'MEROD_NODE_ID="%s"\n' "$JOB_NODE_ID"
     printf 'MEROD_CLUSTER="%s"\n' "$JOB_CLUSTER"
+    if [[ -n "$JOB_SLOTS" ]]; then
+      printf 'MEROD_JOB_SLOTS="%s"\n' "$JOB_SLOTS"
+    fi
   } >> /etc/calimero/merod.env
   mkdir -p /run/systemd/system/merod.service.d
   printf '[Service]\nUnsetEnvironment=MEROD_METRICS_LISTEN\n' >/run/systemd/system/merod.service.d/job-node.conf

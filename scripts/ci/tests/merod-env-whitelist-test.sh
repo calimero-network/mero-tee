@@ -71,6 +71,7 @@ ENV_WHITELIST = {
     "MEROD_CLUSTER_IDENTITY",   # job node: 64 lowercase hex, checked
     "MEROD_NODE_ID",            # job node: a number, checked
     "MEROD_CLUSTER",            # job node: CLUSTER_RE, checked
+    "MEROD_JOB_SLOTS",          # job node: integer 1..999, checked
 }
 PROFILES = ("locked-read-only", "debug-read-only", "debug")
 
