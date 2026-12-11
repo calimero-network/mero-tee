@@ -555,6 +555,26 @@ run_case job-stray locked-read-only "" 2.3.70 1.0 fresh ext4 "${JOB[@]}" "public
 grep -qE 'PUBLIC|PEERS|REPLICAS|KMS|STORAGE' "$WORK/job-stray/merod.env" && fail "replica-only metadata reached a job node's merod.env"
 logged job-stray "WARN: job-node ignores replica-only metadata: public-url replicas" || fail "ignored replica-only keys must be named"
 
+# job-slots: a job node's compute slot count, 1..999, passed to merod as MEROD_JOB_SLOTS.
+for ok in 1 4 999; do
+  run_case job-slots locked-read-only "" 2.3.70 1.0 fresh ext4 "${JOB[@]}" "job-slots=$ok"
+  [[ "$(rc job-slots)" == 0 ]] || fail "job-slots=$ok should boot: $(cat "$WORK/job-slots/log")"
+  [[ "$(tail -n1 "$WORK/job-slots/merod.env")" == "MEROD_JOB_SLOTS=\"$ok\"" ]] \
+    || fail "job-slots=$ok must reach merod.env as MEROD_JOB_SLOTS: $(cat "$WORK/job-slots/merod.env")"
+done
+grep -q MEROD_JOB_SLOTS "$WORK/job/merod.env" && fail "a job node without job-slots must leave merod's default alone"
+for bad in 0 -1 1000 0004 "" abc 4.5 " 4" 1234567890123456789 "4; rm -rf $WORK/pwned" '$(touch $WORK/pwned)'; do
+  [[ -n "$bad" ]] || { run_case job-slots-bad locked-read-only "" 2.3.70 1.0 fresh ext4 "${JOB[@]}" "job-slots="; [[ "$(rc job-slots-bad)" == 0 ]] || fail "an empty job-slots is absent and should boot"; continue; }
+  run_case job-slots-bad locked-read-only "" 2.3.70 1.0 fresh ext4 "${JOB[@]}" "job-slots=$bad"
+  [[ "$(rc job-slots-bad)" != 0 ]] || fail "job-slots '$bad' was accepted"
+  logged job-slots-bad "'job-slots' must be an integer from 1 to 999" || fail "job-slots '$bad' must be refused for its shape"
+  grep -q MEROD_JOB_SLOTS "$WORK/job-slots-bad/merod.env" && fail "job-slots '$bad' reached merod.env"
+done
+[[ ! -e "$WORK/pwned" ]] || fail "a job-slots value was executed"
+run_case slots-no-job locked-read-only "$URL" 2.3.70 1.0 fresh ext4 "${BASE[@]}" job-slots=4
+[[ "$(rc slots-no-job)" == 0 ]] || fail "job-slots on a replica must be ignored, not refused: $(cat "$WORK/slots-no-job/log")"
+grep -q MEROD_JOB_SLOTS "$WORK/slots-no-job/merod.env" && fail "job-slots reached a replica's merod.env"
+
 for bad in "job-node=yes" "job-node=TRUE" "job-node=false" "job-node=true " "job-node=1"; do
   run_case job-bad locked-read-only "$URL" 2.3.70 1.0 fresh ext4 "${BASE[@]}" "${bad}"
   [[ "$(rc job-bad)" != 0 ]] || fail "'$bad' booted a node instead of refusing"
