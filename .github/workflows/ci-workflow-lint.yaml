@@ -169,6 +169,19 @@ jobs:
         shell: bash
         run: scripts/ci/tests/release-image-name-test.sh
 
+      # Release mero-tee publishes only a number above every number a release
+      # has taken, reserved at its commit, and never one already published.
+      - name: Check the image-number allocation
+        id: allocate_image_version_test
+        shell: bash
+        run: scripts/ci/tests/allocate-image-version-test.sh
+
+      # Release mero-kms publishes until its release is published, over a failed run's draft.
+      - name: Check the KMS release publishes over a draft
+        id: kms_get_version_info_test
+        shell: bash
+        run: scripts/ci/tests/kms-get-version-info-test.sh
+
       # Secrets must be CREATED restricted, not created loose and tightened.
       # None of these units set `UMask=`, so systemd's default 0022 makes a
       # token 0644 and a later `chmod` closes the window only after the secret
@@ -277,6 +290,15 @@ jobs:
         shell: bash
         run: scripts/ci/tests/vmagent-node-identity-test.sh
 
+      # A scrape target nothing serves is `up` = 0 forever, which an alert reads
+      # as an outage: merod --job-node serves no metrics, and vector does not run
+      # without logs-endpoint. Also checks vector exports its own metrics on
+      # loopback, where the `vector` job scrapes them.
+      - name: Check vmagent scrapes only what the node serves
+        id: vmagent_scrape_jobs_test
+        shell: bash
+        run: scripts/ci/tests/vmagent-scrape-jobs-test.sh
+
       # Which image a node runs. `locked-read-only` is production; the debug
       # profiles are rebuilt freely and use Let's Encrypt staging. Without the
       # field, a log line from a throwaway node reads exactly like one from
@@ -362,11 +384,19 @@ jobs:
 
       # The umbrella release VERSION is created published (a draft is invisible
       # to the other release workflow, which then made a second release), its
-      # orphan drafts are deleted, and it becomes Latest once both components are.
-      - name: Check the umbrella release is published and Latest
+      # orphan drafts are deleted, and it is a candidate: a pre-release, never
+      # Latest (only promote.yaml moves Latest).
+      - name: Check the umbrella release is published as a candidate
         id: umbrella_release_test
         shell: bash
         run: scripts/ci/tests/umbrella-release-test.sh
+
+      # A promotion (promote.yaml) only flips prerelease and make_latest on the
+      # candidate's releases: no upload, delete or re-tag.
+      - name: Check a promotion only flips the release flags
+        id: promote_candidate_test
+        shell: bash
+        run: scripts/ci/tests/promote-candidate-test.sh
 
       # Releases accept TCB status `outofdate` only while GCP's TDX hosts report
       # it; the first probe that reports `uptodate` must fail the release and
@@ -436,6 +466,8 @@ jobs:
             --checks-line "- role renderer test: ${{ steps.render_role_tree_test.outcome }}" \
             --checks-line "- KMS allowlists verified and well-formed: ${{ steps.kms_node_allowlist_test.outcome }}" \
             --checks-line "- release image name test: ${{ steps.release_image_name_test.outcome }}" \
+            --checks-line "- image-number allocation test: ${{ steps.allocate_image_version_test.outcome }}" \
+            --checks-line "- KMS release publishes over a draft: ${{ steps.kms_get_version_info_test.outcome }}" \
             --checks-line "- token files created under umask: ${{ steps.secret_umask_test.outcome }}" \
             --checks-line "- data disk mounted before use: ${{ steps.data_disk_test.outcome }}" \
             --checks-line "- recovery and backup disks mounted safely: ${{ steps.app_disks_test.outcome }}" \
@@ -446,6 +478,7 @@ jobs:
             --checks-line "- data disk encrypted, never reformatted: ${{ steps.disk_encryption_test.outcome }}" \
             --checks-line "- init scripts extend RTMR3 (v3): ${{ steps.init_rtmr3_test.outcome }}" \
             --checks-line "- vmagent node identity labels: ${{ steps.vmagent_identity_test.outcome }}" \
+            --checks-line "- vmagent scrape jobs per node kind: ${{ steps.vmagent_scrape_jobs_test.outcome }}" \
             --checks-line "- vector image profile field: ${{ steps.vector_profile_test.outcome }}" \
             --checks-line "- vector collects every merotee unit: ${{ steps.vector_units_test.outcome }}" \
             --checks-line "- traefik passes every request to merod: ${{ steps.traefik_passthrough_test.outcome }}" \
@@ -454,7 +487,8 @@ jobs:
             --checks-line "- KMS identity only after a release attestation: ${{ steps.kms_identity_gate_test.outcome }}" \
             --checks-line "- probes read a merod 1.0 release attestation: ${{ steps.node_release_attestation_test.outcome }}" \
             --checks-line "- release names the attested merod: ${{ steps.merod_release_provenance_test.outcome }}" \
-            --checks-line "- umbrella release published and Latest: ${{ steps.umbrella_release_test.outcome }}" \
+            --checks-line "- umbrella release published as a candidate: ${{ steps.umbrella_release_test.outcome }}" \
+            --checks-line "- promotion only flips release flags: ${{ steps.promote_candidate_test.outcome }}" \
             --checks-line "- log-auth probe verdicts: ${{ steps.log_auth_probe_test.outcome }}" \
             --checks-line "- probe VM create retry: ${{ steps.gcp_create_instance_test.outcome }}" \
             --checks-line "- image build inputs pinned by sha256: ${{ steps.build_inputs_pinned_test.outcome }}" \

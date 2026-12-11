@@ -227,11 +227,37 @@ resolve_obs_auth() {
   fi
 }
 
+# vmagent's scrape config for this node, joined from the image's per-job files
+# (/etc/vmagent/jobs, measured) into /run/vmagent/scrape_config.yml on every
+# boot. A job is left out when this node cannot serve it, so `up` = 0 always
+# means something is down:
+#   * merod, on a job node: merod --job-node refuses --metrics-listen (the
+#     job-node.conf drop-in unsets it), so nothing ever listens on 127.0.0.1:9464;
+#   * vector, without logs-endpoint: vector is not started at all.
+# Every sample still gets this node's instance_name, instance_type and
+# instance_profile from configure_vmagent.sh's -remoteWrite.label flags.
+VMAGENT_SCRAPE_CONFIG="/run/vmagent/scrape_config.yml"
+write_vmagent_scrape_config() {
+  local jobs=(node-exporter) job tmp
+  [[ "${JOB_NODE:-}" == true ]] || jobs+=(merod)
+  [[ -z "${LOGS_ENDPOINT:-}" ]] || jobs+=(vector)
+  for job in "${jobs[@]}"; do
+    [[ -s "/etc/vmagent/jobs/${job}.yml" ]] || { log "WARN: vmagent scrape job /etc/vmagent/jobs/${job}.yml is missing"; return 1; }
+  done
+  mkdir -p "$(dirname "$VMAGENT_SCRAPE_CONFIG")" || return 1
+  tmp="${VMAGENT_SCRAPE_CONFIG}.$$"
+  {
+    printf 'scrape_configs:\n'
+    for job in "${jobs[@]}"; do cat "/etc/vmagent/jobs/${job}.yml"; done
+  } >"$tmp" && mv -f "$tmp" "$VMAGENT_SCRAPE_CONFIG" || { rm -f "$tmp"; return 1; }
+  log "vmagent scrapes: ${jobs[*]}"
+}
+
 # R7: start vmagent only if metrics-endpoint set
 if [[ -n "${METRICS_ENDPOINT:-}" ]]; then
   resolve_obs_auth
   [[ "$OBS_AUTH" == "true" ]] || log "WARN: metrics-endpoint is set but this node has no observability credential; vmagent will push unauthenticated and a bearer-gated endpoint will reject every write"
-  if [[ -f /etc/vmagent/configure_vmagent.sh ]] && [[ -f /etc/vmagent/scrape_config.yml ]]; then
+  if [[ -f /etc/vmagent/configure_vmagent.sh ]] && write_vmagent_scrape_config; then
     # What vmagent is pointed at. The default scrape config targets
     # node_exporter on localhost:9100, and the role that installs node_exporter
     # writes its unit file without ever enabling it -- so before this, a vmagent
@@ -245,10 +271,10 @@ if [[ -n "${METRICS_ENDPOINT:-}" ]]; then
     else
       log "WARN: node_exporter.service is not installed; vmagent will scrape nothing"
     fi
-    /etc/vmagent/configure_vmagent.sh /etc/vmagent/scrape_config.yml "$METRICS_ENDPOINT" "$OBS_AUTH" "$OBS_PROVIDER" "$OBS_SECRET" >>"$LOG" 2>&1 \
+    /etc/vmagent/configure_vmagent.sh "$VMAGENT_SCRAPE_CONFIG" "$METRICS_ENDPOINT" "$OBS_AUTH" "$OBS_PROVIDER" "$OBS_SECRET" >>"$LOG" 2>&1 \
       || log "WARN: vmagent configure failed; see $LOG"
   else
-    log "WARN: vmagent config or script missing, skipping"
+    log "WARN: vmagent script or scrape jobs missing, skipping"
   fi
 fi
 

@@ -16,6 +16,14 @@ measurements, and publishes its own for merod to pin. This page traces the real
 pipeline: bump → build → measure → sign → publish → catalog.
 
 <Aside type="note">
+Every release is first a **candidate**: `mero-tee-v<version>`, `mero-kms-v<version>`
+and the umbrella `<version>` are published as GitHub pre-releases, and Latest
+does not move. Staging's mdma runs it; `promote.yaml` makes the same files
+releases and writes the catalog row (see [Candidates and promotion](#candidates-and-promotion)
+and `RELEASING.md`).
+</Aside>
+
+<Aside type="note">
 Releases are **not** tag-triggered. Both release workflows run on `push` to
 `master` (path-filtered) and on manual `workflow_dispatch`; they create the
 `mero-kms-v<version>` / `mero-tee-v<version>` GitHub release tags themselves as
@@ -42,7 +50,10 @@ merod checks, so it does not change). Triggers: push to `master` touching
 `mero-kms/`, `Cargo.toml`, `Cargo.lock`, `playbook-kms.yml`, the `mero-kms` Ansible
 role, `scripts/attestation/**`, `scripts/release/kms/**` or the workflow itself; plus
 `workflow_dispatch`. It publishes `mero-kms-v<version>` only from a push to `master`,
-and only when that tag does not exist yet. merod accepts a policy only when a
+and only while that release is not published yet.
+It uploads the assets to a draft and then publishes it, because a published release is immutable and refuses new assets.
+A draft left by a failed run is published by the re-run.
+merod accepts a policy only when a
 push-triggered run signed it, so a manual dispatch builds nothing; re-run a failed
 release's jobs instead, which keeps the original push event.
 A run that never started (`startup_failure`) cannot be re-run: land a commit on `master` that touches one of the paths above.
@@ -169,7 +180,16 @@ Workflow name **Release mero-tee**. Triggers: push to `master` touching
 1. **`preflight`** — a release gate that resolves the target merod version and
    verifies the `calimero-network/core` release tag (and its required tarball
    assets) actually exists, so the image build is blocked until core ships.
-   Reads `imageVersion` from `versions.json`.
+   Reads `imageVersion` from `versions.json`. On `master` it then **allocates
+   the image number** under the repository-wide lock `mero-tee-image-number`
+   (`allocate-image-version.sh`): `imageVersion` must be above every number a
+   release has taken (`<v>`, `mero-tee-v<v>`, `mero-kms-v<v>`, candidates
+   included), and is reserved by creating the umbrella tag `<v>` at the commit.
+   A re-run of that commit reuses the reservation until its node release is
+   published; a published number is refused, so a re-run or a dispatch never
+   replaces a published image. The number is baked into the image (the release
+   floor) and measured, so it is never renamed: a refusal names the number the
+   next bump must set.
 
 2. **`profile_pipeline`** (matrix over the three profiles) — the measurement
    step, which **boots a real TDX VM**:
@@ -211,7 +231,8 @@ Workflow name **Release mero-tee**. Triggers: push to `master` touching
 4. **`publish_mrtds`** — assemble `published-mrtds.json` (per-profile
    measurements) with `assemble-published-mrtd-payload.sh`, generate the SBOM,
    cosign-sign the assets (`.sig` + `.pem` + `.bundle.json`), and publish the GitHub release
-   `mero-tee-v<version>`.
+   `mero-tee-v<version>` as a pre-release (a candidate).
+   The assets go onto a draft that is then published, because a published release is immutable and refuses new assets.
 
 </Steps>
 
@@ -297,12 +318,37 @@ image built for the `debug` family cannot obtain keys from a `locked-read-only`
 KMS because their RTMR3 profile measurements differ.
 </Aside>
 
+## Candidates and promotion
+
+A release is a candidate until it is promoted (release process v3.2, platform
+line). `promote.yaml` is dispatched from the candidate's umbrella tag
+(`gh workflow run promote.yaml --ref <version>`) once staging ran it and core
+promoted the merod it bundles:
+
+- **Promote - check the candidate** (`scripts/release/promote/check-candidate.sh`):
+  the tag is on `master` and carries `imageVersion` `<version>`; the umbrella,
+  `mero-tee-v<version>` and `mero-kms-v<version>` are published; the bundled
+  `merodVersion` `A.B.C-rc.N` has a core release `A.B.C` that is not a
+  pre-release and is on the same commit. It then verifies every signed asset
+  (`verify-release-assets.sh`).
+- **Promote - release** runs in the `release-promotion` environment, whose
+  required reviewers confirm staging ran the candidate. It makes the three
+  releases non-pre-releases with one PATCH each that sets only `prerelease=false`
+  and an explicit `make_latest` (the umbrella `true` when it is the highest;
+  immutable releases accept exactly this, and refuse any asset or tag change), and
+  fails if any asset digest changed (`promote-candidate.sh`). Nothing is
+  rebuilt or re-signed: the bundles still name the `master` push run that built
+  the files, which is what merod and mdma accept.
+- **Promote - catalog** writes production's row (below).
+
 ## Compatibility catalog
 
-`compatibility-catalog.json` is the source of truth for which KMS and node-image
-versions pair. It is rebuilt by `update-compatibility-catalog.yaml` on every
-`release: published` event (and on demand), by enumerating published
-`mero-kms-v*` tags and pairing each with the identically-versioned node tag:
+`compatibility-catalog.json` lists production's releases: which KMS and
+node-image versions pair. It is rebuilt by `update-compatibility-catalog.yaml`
+when a release is promoted (called from `promote.yaml`, and on `release:
+released`) and on demand, by enumerating published `mero-kms-v*` releases that
+are **not pre-releases** and pairing each with the identically-versioned node
+tag. A candidate never has a row:
 
 ```json
 {

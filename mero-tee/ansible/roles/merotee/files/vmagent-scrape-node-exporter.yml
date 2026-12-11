@@ -1,0 +1,5 @@
+# Host metrics from node_exporter. Every node runs it, so calimero-init always
+# puts this job in /run/vmagent/scrape_config.yml.
+  - job_name: node_exporter
+    static_configs:
+      - targets: ["localhost:9100"]

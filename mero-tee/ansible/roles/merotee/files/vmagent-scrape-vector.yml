@@ -1,0 +1,6 @@
+# vector's own metrics (internal_metrics, served by its prometheus_exporter sink
+# on loopback; configure_vector.sh adds the sink). Joined only when
+# logs-endpoint is set, because without it vector does not run.
+  - job_name: vector
+    static_configs:
+      - targets: ["127.0.0.1:9598"]

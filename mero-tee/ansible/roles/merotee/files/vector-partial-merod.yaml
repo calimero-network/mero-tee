@@ -45,6 +45,15 @@ sources:
       ]
     data_dir: "/etc/vector/data"
 
+  # vector's own health: events and bytes in and out of each component, errors,
+  # discarded events, buffer use, uptime. Without it the only sign vector is
+  # alive is log lines arriving, which an idle node does not produce.
+  # configure_vector.sh serves it with a prometheus_exporter sink on
+  # 127.0.0.1:9598 (loopback only) and vmagent scrapes it (job `vector`). It
+  # never reaches the log sink, which reads only guard_egress.
+  vector_metrics:
+    type: internal_metrics
+
 transforms:
   add_labels:
     type: remap

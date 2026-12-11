@@ -194,15 +194,23 @@
     mode: "0755"
   loop:
     - /etc/vmagent
+    - /etc/vmagent/jobs
     - /etc/vector
 
-- name: Copy default vmagent scrape config for R7
+# One file per scrape job. calimero-init joins the ones this node has into
+# /run/vmagent/scrape_config.yml at boot: no merod job on a job node (merod
+# --job-node serves no metrics), no vector job without logs-endpoint.
+- name: Copy vmagent scrape jobs for R7
   copy:
-    src: vmagent-scrape-config.yml
-    dest: /etc/vmagent/scrape_config.yml
+    src: "vmagent-scrape-{{ item }}.yml"
+    dest: "/etc/vmagent/jobs/{{ item }}.yml"
     owner: root
     group: root
     mode: "0644"
+  loop:
+    - node-exporter
+    - merod
+    - vector
 
 - name: Copy default vector partial config for R7
   copy:

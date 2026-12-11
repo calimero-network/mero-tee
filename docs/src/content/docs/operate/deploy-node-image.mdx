@@ -32,8 +32,8 @@ versions are pinned in `mero-tee/versions.json`:
 
 | Component | Version key | Value at time of writing |
 | --- | --- | --- |
-| Node image | `imageVersion` | `2.3.169` |
-| merod / meroctl (core tag) | `merodVersion` | `1.0.0-rc.44` |
+| Node image | `imageVersion` | `2.3.173` |
+| merod / meroctl (core tag) | `merodVersion` | `1.0.0-rc.46` |
 | Traefik | `traefikVersion` | `3.5.0` |
 | node-exporter | `nodeExporterVersion` | `1.9.1` |
 | vmagent | `vmagentVersion` | `1.132.0` |
@@ -189,7 +189,7 @@ scripts. All are optional except where noted:
 | `cluster` | merod `--cluster`, mixed into the storage key: every node of a cluster needs the same one | **required** on `locked-read-only`; merod's `dev` elsewhere |
 | `kms-identity` | the cluster's shared KMS identity: base64 of a protobuf-encoded libp2p Ed25519 keypair (68 bytes), written `0600` to merod's `--kms-identity` file, `/mnt/data/merod/kms-identity`, before `merod init`. A malformed value stops the boot. Never logged. See [merod's KMS client](/operate/config-reference/#merods-kms-client) | **required** on `locked-read-only` when `cluster` is set (unless the store is memory-only); elsewhere merod generates a per-node identity and the boot logs it |
 | `kms-identity-wait-sec` | how long a first boot that needs `kms-identity` and finds none waits for it while serving its [release attestation](#the-release-attestation-gate); past it the boot fails before `merod init`, and the next boot waits again. A value that is not a whole number of seconds stops the boot | `1800` |
-| `job-node` | exactly `true` makes a job node: no KMS, no store (a tmpfs scratch), no `merod init`. The boot writes `MEROD_JOB_NODE`, `MEROD_CLUSTER_IDENTITY`, `MEROD_NODE_ID` and `MEROD_CLUSTER` to `/etc/calimero/merod.env` and a per-boot drop-in unsets `MEROD_METRICS_LISTEN`, which merod refuses with `--job-node`. Needs `tee-release-version`, `node-id`, `cluster` (the name of the cluster whose identity is given) and `cluster-identity`. `kms-url`, `kms-identity`, `peers`, `bootstrap` and the governance keys (`release-approvals`, `app-upgrades`, `outbound-approvals`) are refused; other replica-only keys are ignored with a warning. Any other value stops the boot | unset → a normal node |
+| `job-node` | exactly `true` makes a job node: no KMS, no store (a tmpfs scratch), no `merod init`. The boot writes `MEROD_JOB_NODE`, `MEROD_CLUSTER_IDENTITY`, `MEROD_NODE_ID` and `MEROD_CLUSTER` to `/etc/calimero/merod.env` and a per-boot drop-in unsets `MEROD_METRICS_LISTEN`, which merod refuses with `--job-node`; vmagent's scrape config then has no `merod` job. Needs `tee-release-version`, `node-id`, `cluster` (the name of the cluster whose identity is given) and `cluster-identity`. `kms-url`, `kms-identity`, `peers`, `bootstrap` and the governance keys (`release-approvals`, `app-upgrades`, `outbound-approvals`) are refused; other replica-only keys are ignored with a warning. Any other value stops the boot | unset → a normal node |
 | `cluster-identity` | the cluster's Ed25519 identity public key, 64 lowercase hex digits; only with `job-node=true`, and its presence without it stops the boot | unset |
 | `peers` | merod `--peers`: the founding members, `id=url,...` | none |
 | `bootstrap` | merod `--bootstrap`: `true` on exactly one founding node's first boot | `false` |
@@ -274,7 +274,34 @@ present. `node_exporter` is started alongside `vmagent`, because the default
 scrape config targets it — its unit file is installed by the image but is not
 enabled, so without that it would be a dead scrape target.
 
-The scrape config's other target is merod itself (job `merod`): `merod.service`
+`calimero-init` writes the scrape config on every boot, to
+`/run/vmagent/scrape_config.yml`, from the image's per-job files in
+`/etc/vmagent/jobs` (baked and measured). It holds only the jobs this node
+serves, so `up` = 0 means a target is down, never that it was never there:
+
+| Job | Target | Scraped when |
+|---|---|---|
+| `node_exporter` | `localhost:9100` | always |
+| `merod` | `127.0.0.1:9464` | not a job node: `merod --job-node` refuses `--metrics-listen`, and the job-node drop-in unsets `MEROD_METRICS_LISTEN` |
+| `vector` | `127.0.0.1:9598` | `logs-endpoint` is set; without it vector does not run |
+
+`vector` is vector's own health: its `internal_metrics` source, served by a
+`prometheus_exporter` sink that `configure_vector.sh` adds on `127.0.0.1:9598`
+for a partial that declares the `vector_metrics` source (the node image's; the
+KMS and inference images do not). The series are named `vector_*`, labelled
+`component_id`, `component_kind`, `component_type` and `host`: among them
+`vector_uptime_seconds`, `vector_started_total`,
+`vector_component_received_events_total` and `vector_component_sent_events_total`
+(the journald source is `app_journal`, the log sink `victoria_logs`),
+`vector_component_errors_total`, `vector_component_discarded_events_total`,
+`vector_http_client_errors_total`, `vector_buffer_events` and
+`vector_utilization`. A counter appears once it first counts something, so
+`vector_component_errors_total` is absent on a healthy node: alert on
+`up{job="vector"}`, `vector_uptime_seconds` and the sink's sent events rather
+than on log lines arriving, which an idle node does not produce. The port is on loopback only, like merod's; the
+image opens no new port.
+
+The `merod` job's target is merod itself: `merod.service`
 sets `MEROD_METRICS_LISTEN=127.0.0.1:9464`, so merod serves its metrics there,
 in plain HTTP on loopback only, with no credential. Most are request, latency,
 error, Raft, disk and process metrics, labelled with counts, route templates and
@@ -286,8 +313,8 @@ and `developer` (who is billed for it on a shared cluster, in the same form);
 `calimero_app_calls_total` adds `kind`. They hold ids, never names or state; the
 series and their meaning are on core's `operate/observability` page (Usage
 metering). vmagent ships them with the rest, adding the same `instance_name`
-(the node's FQDN), `instance_type` and `instance_profile` labels as to
-node_exporter's, and presents the fleet's `observability-token`.
+(the node's FQDN), `instance_type` and `instance_profile` labels to every job's
+samples (`-remoteWrite.label`), and presents the fleet's `observability-token`.
 
 :::caution[Shipped usage series are not a billing record]
 The token is the same on every node and its vmauth user is write-only: it
