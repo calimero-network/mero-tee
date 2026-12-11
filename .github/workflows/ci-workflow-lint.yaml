@@ -176,6 +176,12 @@ jobs:
         shell: bash
         run: scripts/ci/tests/allocate-image-version-test.sh
 
+      # Release mero-kms publishes until its release is published, over a failed run's draft.
+      - name: Check the KMS release publishes over a draft
+        id: kms_get_version_info_test
+        shell: bash
+        run: scripts/ci/tests/kms-get-version-info-test.sh
+
       # Secrets must be CREATED restricted, not created loose and tightened.
       # None of these units set `UMask=`, so systemd's default 0022 makes a
       # token 0644 and a later `chmod` closes the window only after the secret
@@ -283,6 +289,15 @@ jobs:
         id: vmagent_identity_test
         shell: bash
         run: scripts/ci/tests/vmagent-node-identity-test.sh
+
+      # A scrape target nothing serves is `up` = 0 forever, which an alert reads
+      # as an outage: merod --job-node serves no metrics, and vector does not run
+      # without logs-endpoint. Also checks vector exports its own metrics on
+      # loopback, where the `vector` job scrapes them.
+      - name: Check vmagent scrapes only what the node serves
+        id: vmagent_scrape_jobs_test
+        shell: bash
+        run: scripts/ci/tests/vmagent-scrape-jobs-test.sh
 
       # Which image a node runs. `locked-read-only` is production; the debug
       # profiles are rebuilt freely and use Let's Encrypt staging. Without the
@@ -460,6 +475,7 @@ jobs:
             --checks-line "- KMS allowlists verified and well-formed: ${{ steps.kms_node_allowlist_test.outcome }}" \
             --checks-line "- release image name test: ${{ steps.release_image_name_test.outcome }}" \
             --checks-line "- image-number allocation test: ${{ steps.allocate_image_version_test.outcome }}" \
+            --checks-line "- KMS release publishes over a draft: ${{ steps.kms_get_version_info_test.outcome }}" \
             --checks-line "- token files created under umask: ${{ steps.secret_umask_test.outcome }}" \
             --checks-line "- data disk mounted before use: ${{ steps.data_disk_test.outcome }}" \
             --checks-line "- recovery and backup disks mounted safely: ${{ steps.app_disks_test.outcome }}" \
@@ -470,6 +486,7 @@ jobs:
             --checks-line "- data disk encrypted, never reformatted: ${{ steps.disk_encryption_test.outcome }}" \
             --checks-line "- init scripts extend RTMR3 (v3): ${{ steps.init_rtmr3_test.outcome }}" \
             --checks-line "- vmagent node identity labels: ${{ steps.vmagent_identity_test.outcome }}" \
+            --checks-line "- vmagent scrape jobs per node kind: ${{ steps.vmagent_scrape_jobs_test.outcome }}" \
             --checks-line "- vector image profile field: ${{ steps.vector_profile_test.outcome }}" \
             --checks-line "- vector collects every merotee unit: ${{ steps.vector_units_test.outcome }}" \
             --checks-line "- traefik passes every request to merod: ${{ steps.traefik_passthrough_test.outcome }}" \

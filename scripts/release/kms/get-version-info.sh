@@ -5,8 +5,8 @@ set -euo pipefail
 # Inputs: TARGET_COMMIT/GITHUB_SHA, GH_REF/GITHUB_REF, GITHUB_EVENT_NAME,
 # GITHUB_REPOSITORY.
 # Outputs (GITHUB_OUTPUT): target_commit, version, kms_release_tag, and
-# publish_release -- true only for a push to master when the release tag does
-# not exist yet, so a branch run can never publish or build release images.
+# publish_release -- true only for a push to master when the release is not
+# published yet, so a branch run can never publish or build release images.
 # merod accepts a policy only when its signing certificate names a push-
 # triggered run (KMS_RELEASE_IDENTITY in core), so a manual dispatch would
 # publish a release no node could use; re-run a failed release's jobs instead,
@@ -33,7 +33,8 @@ kms_release_tag="mero-kms-v${version}"
 publish_release=false
 if [[ "${GH_REF:-${GITHUB_REF:-}}" == "refs/heads/master" ]] \
   && [[ "${GITHUB_EVENT_NAME:-}" == "push" ]] \
-  && ! gh release view "${kms_release_tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+  && [[ "$(gh release view "${kms_release_tag}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft 2>/dev/null || echo missing)" != false ]]; then
+  # A draft left by a failed run is not released yet: publish over it.
   publish_release=true
 fi
 

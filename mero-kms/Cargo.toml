@@ -1,6 +1,6 @@
 [package]
 name = "mero-kms"
-version = "2.3.170"
+version = "2.3.173"
 authors = ["Calimero Limited <info@calimero.network>"]
 edition = "2021"
 repository = "https://github.com/calimero-network/mero-tee"
@@ -58,3 +58,5 @@ thiserror = "2.0"
 # keys; asking for it here keeps the RNG path out of the production binary.
 libp2p-identity = { version = "0.3", features = ["rand"] }
 tower = { version = "0.5", features = ["util"] }
+# `start_paused` for the heartbeat test.
+tokio = { version = "1", features = ["test-util"] }

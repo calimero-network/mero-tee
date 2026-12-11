@@ -125,6 +125,21 @@ NODE_PROFILE=${NODE_PROFILE:-unknown}
 PARTIAL_CONFIG=${PARTIAL_CONFIG//__IMAGE_PROFILE__/$NODE_PROFILE}
 echo "Image profile: ${NODE_PROFILE}"
 
+# vector's own metrics, for vmagent. A partial that declares the
+# internal_metrics source `vector_metrics` (the node image's) gets an exporter
+# on loopback only: the endpoint asks for no credential, and a locked image
+# opens no port beyond its own. vmagent's `vector` job scrapes 127.0.0.1:9598.
+METRICS_SINK=""
+if grep -q '^  vector_metrics:$' "$PARTIAL_CONFIG_PATH"; then
+    METRICS_SINK='
+  vector_metrics_exporter:
+    type: prometheus_exporter
+    inputs:
+      - vector_metrics
+    address: "127.0.0.1:9598"'
+    echo "Exporting vector's own metrics on 127.0.0.1:9598"
+fi
+
 # Create final config with partial content + sink section
 cat > "$VECTOR_CONFIG_PATH" <<EOFVECTOR
 ${PARTIAL_CONFIG}
@@ -149,6 +164,7 @@ ${AUTH_HEADER_LINE}
         VL-Msg-Field: message
         VL-Stream-Fields: stream,hostname,unit,instance_name,instance_type,instance_profile
         VL-Time-Field: timestamp
+${METRICS_SINK}
 EOFVECTOR
 
 echo "Final Vector configuration created at $VECTOR_CONFIG_PATH"

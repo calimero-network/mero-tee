@@ -11,6 +11,7 @@ mod cluster;
 mod config;
 mod counters;
 mod handlers;
+mod heartbeat;
 mod measurement;
 mod policy;
 mod sealed;
@@ -36,6 +37,7 @@ use crate::backend::{Root, TdxBackend};
 use crate::config::log_startup_config;
 use crate::counters::Counters;
 use crate::handlers::create_router_with;
+use crate::heartbeat::{RequestCounter, HEARTBEAT_INTERVAL};
 
 pub use crate::config::Config;
 pub use crate::measurement::HexMeasurement;
@@ -98,9 +100,17 @@ async fn main() -> eyre::Result<()> {
         }));
     }
 
-    let base_app =
-        create_router_with(config.clone(), backend, counters).layer(TraceLayer::new_for_http());
+    let requests = Arc::new(RequestCounter::default());
+    let counted = Arc::clone(&requests);
+    let base_app = create_router_with(config.clone(), backend, counters)
+        .layer(TraceLayer::new_for_http())
+        .layer(axum::middleware::from_fn(move |request, next| {
+            heartbeat::count_requests(Arc::clone(&counted), request, next)
+        }));
     let app = build_cors_layer(&config.cors_allowed_origins, base_app)?;
+
+    // An idle KMS logs nothing else; this keeps the journal (and TeeVmLogsSilent) honest.
+    drop(tokio::spawn(heartbeat::run(HEARTBEAT_INTERVAL, requests)));
 
     let listener = tokio::net::TcpListener::bind(config.listen_addr).await?;
     tracing::info!("Server listening on {}", config.listen_addr);
