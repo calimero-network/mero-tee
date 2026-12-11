@@ -1,0 +1,7 @@
+# merod's own metrics (requests, latency, errors, Raft, disk, process), served
+# by merod on loopback (MEROD_METRICS_LISTEN in merod.service). Left out on a
+# job node: merod --job-node refuses --metrics-listen, so the target would be
+# down (`up` = 0) for the node's whole life.
+  - job_name: merod
+    static_configs:
+      - targets: ["127.0.0.1:9464"]

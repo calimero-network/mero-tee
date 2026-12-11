@@ -290,6 +290,15 @@ jobs:
         shell: bash
         run: scripts/ci/tests/vmagent-node-identity-test.sh
 
+      # A scrape target nothing serves is `up` = 0 forever, which an alert reads
+      # as an outage: merod --job-node serves no metrics, and vector does not run
+      # without logs-endpoint. Also checks vector exports its own metrics on
+      # loopback, where the `vector` job scrapes them.
+      - name: Check vmagent scrapes only what the node serves
+        id: vmagent_scrape_jobs_test
+        shell: bash
+        run: scripts/ci/tests/vmagent-scrape-jobs-test.sh
+
       # Which image a node runs. `locked-read-only` is production; the debug
       # profiles are rebuilt freely and use Let's Encrypt staging. Without the
       # field, a log line from a throwaway node reads exactly like one from
@@ -469,6 +478,7 @@ jobs:
             --checks-line "- data disk encrypted, never reformatted: ${{ steps.disk_encryption_test.outcome }}" \
             --checks-line "- init scripts extend RTMR3 (v3): ${{ steps.init_rtmr3_test.outcome }}" \
             --checks-line "- vmagent node identity labels: ${{ steps.vmagent_identity_test.outcome }}" \
+            --checks-line "- vmagent scrape jobs per node kind: ${{ steps.vmagent_scrape_jobs_test.outcome }}" \
             --checks-line "- vector image profile field: ${{ steps.vector_profile_test.outcome }}" \
             --checks-line "- vector collects every merotee unit: ${{ steps.vector_units_test.outcome }}" \
             --checks-line "- traefik passes every request to merod: ${{ steps.traefik_passthrough_test.outcome }}" \
