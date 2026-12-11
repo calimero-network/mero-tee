@@ -49,12 +49,32 @@ This role **only installs** the vmagent binary and helper scripts during image b
 
 ## Runtime Configuration
 
+### On a node image (merotee role)
+
+The node image does not bake one scrape config. The merotee role installs one
+file per scrape job in `/etc/vmagent/jobs` (`node-exporter.yml`, `merod.yml`,
+`vector.yml`, measured with the image), and `calimero-init` joins the ones this
+node serves into `/run/vmagent/scrape_config.yml` on every boot, then passes
+that path to `configure_vmagent.sh`:
+
+| Job | Target | In the config when |
+|---|---|---|
+| `node_exporter` | `localhost:9100` | always |
+| `merod` | `127.0.0.1:9464` | the node is not a job node (`job-node` metadata unset); `merod --job-node` serves no metrics |
+| `vector` | `127.0.0.1:9598` | `logs-endpoint` is set; vector's `prometheus_exporter` sink serves its `internal_metrics` there |
+
+A replica with logs gets all three; a job node gets `node_exporter` and
+`vector`. `scripts/ci/tests/vmagent-scrape-jobs-test.sh` checks every case. The
+KMS and inference images still bake a single `/etc/vmagent/scrape_config.yml`.
+
+### By hand
+
 After the image is built and the instance is deployed, configure vmagent in two steps:
 
 1. **Create scrape configuration** - Define what metrics to collect
 2. **Run configure script** - Set up vmagent with bearer token and systemd service
 
-### With Authentication
+#### With Authentication
 
 ```bash
 #!/bin/bash
@@ -71,7 +91,12 @@ scrape_configs:
   - job_name: "merod"
     scrape_interval: "15s"
     static_configs:
-      - targets: ["127.0.0.1:9464"] # merod --metrics-listen (release-v2)
+      - targets: ["127.0.0.1:9464"] # merod --metrics-listen; not on a job node
+
+  - job_name: "vector"
+    scrape_interval: "15s"
+    static_configs:
+      - targets: ["127.0.0.1:9598"] # vector's prometheus_exporter sink
 
   - job_name: "node-exporter"
     scrape_interval: "15s"
@@ -94,7 +119,7 @@ EOF
   "/etc/vector/provided_token"
 ```
 
-### Without Authentication (for internal VPC endpoints)
+#### Without Authentication (for internal VPC endpoints)
 
 ```bash
 #!/bin/bash
@@ -111,7 +136,7 @@ scrape_configs:
   - job_name: "merod"
     scrape_interval: "15s"
     static_configs:
-      - targets: ["127.0.0.1:9464"] # merod --metrics-listen (release-v2)
+      - targets: ["127.0.0.1:9464"] # merod --metrics-listen; not on a job node
 EOF
 
 # Step 2: Configure and start vmagent (no auth)
@@ -136,8 +161,9 @@ The `configure_vmagent.sh` script takes 5 parameters:
 The configure script will:
 1. Validate scrape configuration file exists
 2. Read the bearer token file (if auth enabled)
-3. Create systemd service file with proper flags
-4. Enable and start vmagent service
+3. Add `instance_name` (the FQDN), `instance_type` and `instance_profile` to every sample of every job (`-remoteWrite.label`)
+4. Create systemd service file with proper flags
+5. Enable and start vmagent service
 
 ## Verification
 
