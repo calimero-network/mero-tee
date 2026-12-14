@@ -398,6 +398,14 @@ jobs:
         shell: bash
         run: scripts/ci/tests/promote-candidate-test.sh
 
+      # The core pin proposals (propose-core-pin.yaml): one PR per environment
+      # and version, updated rather than duplicated, never force-pushed;
+      # production only for a promoted release; pins.py gets no token.
+      - name: Check the core pin proposals
+        id: propose_core_pin_test
+        shell: bash
+        run: scripts/ci/tests/propose-core-pin-test.sh
+
       # Releases accept TCB status `outofdate` only while GCP's TDX hosts report
       # it; the first probe that reports `uptodate` must fail the release and
       # name the change, so the allowlist narrows as soon as hosts are patched.

@@ -1,0 +1,88 @@
+name: Propose core pin
+
+# Opens (or updates) the core PR that pins a mero-tee release for an
+# environment (release process v3.2, platform line): core's
+# scripts/release/pins.py writes releases/staging.yaml or
+# releases/production.yaml, and merging that PR runs core's pin.yml. See
+# scripts/release/propose-core-pin.sh.
+#
+# - stage: called by Release mero-tee and Release mero-kms when they publish a
+#   candidate. Only the one that finds N, mero-tee-vN and mero-kms-vN all
+#   published proposes.
+# - promote: called by promote.yaml after the release and catalog jobs. It
+#   refuses unless mero-tee-vN and mero-kms-vN are releases.
+#
+# The write to core is a GitHub App token scoped to the core repository
+# (vars.RELEASE_PINS_APP_ID, secrets.RELEASE_PINS_APP_PRIVATE_KEY). This
+# workflow's own token only reads.
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "stage or promote"
+        required: true
+        type: string
+      version:
+        description: "The umbrella release N"
+        required: true
+        type: string
+    secrets:
+      RELEASE_PINS_APP_PRIVATE_KEY:
+        required: true
+
+permissions: {}
+
+jobs:
+  propose:
+    name: Propose the ${{ inputs.mode }} pin in core
+    runs-on: ubuntu-latest
+    # One proposal per environment and version at a time, across workflows:
+    # Release mero-tee and Release mero-kms can finish together.
+    concurrency:
+      group: core-pin-proposal-${{ inputs.mode }}-${{ inputs.version }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the bundled merod version
+        id: merod
+        run: echo "version=$(jq -er '.merodVersion' mero-tee/versions.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Mint the core App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_PINS_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PINS_APP_PRIVATE_KEY }}
+          owner: calimero-network
+          repositories: core
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Checkout core master
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: calimero-network/core
+          ref: master
+          path: core
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+
+      - name: Propose the pin
+        env:
+          MODE: ${{ inputs.mode }}
+          VERSION: ${{ inputs.version }}
+          MEROD_VERSION: ${{ steps.merod.outputs.version }}
+          PIN_REF: ${{ github.ref }}
+          CORE_DIR: core
+          CORE_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          RELEASES_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/release/propose-core-pin.sh "${MODE}"

@@ -1133,3 +1133,18 @@ jobs:
           TARGET_COMMIT: ${{ github.sha }}
         run: bash scripts/release/node-image-gcp/upsert-umbrella-release-links.sh
 
+  # The staging pin (release process v3.2, platform line): once the candidate is
+  # fully published, propose releases/staging.yaml in core. Release mero-kms
+  # calls the same workflow; whichever finishes last proposes.
+  propose_staging_pin:
+    name: Propose the staging pin in core
+    needs: [preflight, publish_mrtds]
+    if: ${{ !cancelled() && needs.publish_mrtds.result == 'success' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/propose-core-pin.yaml
+    with:
+      mode: stage
+      version: ${{ needs.preflight.outputs.image_version }}
+    secrets:
+      RELEASE_PINS_APP_PRIVATE_KEY: ${{ secrets.RELEASE_PINS_APP_PRIVATE_KEY }}

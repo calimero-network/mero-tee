@@ -80,10 +80,11 @@ Cut, staging, promote; see [RELEASING.md](RELEASING.md).
 1. Merge a version bump to `master` (`mero-kms/Cargo.toml` and `mero-tee/versions.json` aligned).
    Release mero-tee allocates the number under a lock, then both release workflows publish a
    **candidate**: `X.Y.Z`, `mero-tee-vX.Y.Z` and `mero-kms-vX.Y.Z` as GitHub pre-releases.
-2. Staging's mdma pins and runs the candidate.
+2. The release workflow that finishes last opens the core PR that stages the candidate
+   (`releases/staging.yaml`, written by core's `pins.py`); staging's mdma pins and runs it.
 3. `promote.yaml`, dispatched from the tag `X.Y.Z` and approved in the `release-promotion`
    environment, makes the same files releases and writes production's row in
-   `compatibility-catalog.json`.
+   `compatibility-catalog.json`, then opens the core PR that writes `releases/production.yaml`.
 
 Two artifact families per version:
 - **mero-kms-vX.Y.Z**: KMS binaries, attestation policies, compatibility map, Sigstore signatures
