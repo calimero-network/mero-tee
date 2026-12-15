@@ -55,7 +55,7 @@
       - >-
         (kms_node_policy.allowed_tcb_statuses | map('lower') | unique | sort) == ['uptodate']
         or ((kms_node_policy.allowed_tcb_statuses | map('lower') | unique | sort) == ['outofdate', 'uptodate']
-        and (kms_node_policy.tcb_recovery_ack | default('') | string | trim | length > 0))
+        and kms_node_policy.tcb_recovery_ack is string and (kms_node_policy.tcb_recovery_ack | trim | length > 0))
     fail_msg: "The node allowlist's allowed_tcb_statuses is not [uptodate] and carries no tcb_recovery_ack for [uptodate, outofdate]."
 
 # The agent entry is matched on its own (see docs/design/private-agents.md), so

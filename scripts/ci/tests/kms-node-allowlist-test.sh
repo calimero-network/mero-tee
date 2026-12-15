@@ -169,6 +169,7 @@ role_cases=(
   "refused|a string, not a list|node|allowed_rtmr2|\"${HEX}\""
   "refused|outofdate without the recovery acknowledgement|node|allowed_tcb_statuses|[\"uptodate\", \"outofdate\"]"
   "accepted|outofdate with the recovery acknowledgement|node|*|{\"allowed_tcb_statuses\": [\"uptodate\", \"outofdate\"], \"tcb_recovery_ack\": \"TCB recovery\"}"
+  "refused|outofdate with a non-string acknowledgement|node|*|{\"allowed_tcb_statuses\": [\"uptodate\", \"outofdate\"], \"tcb_recovery_ack\": true}"
   "refused|outofdate with a blank acknowledgement|node|*|{\"allowed_tcb_statuses\": [\"uptodate\", \"outofdate\"], \"tcb_recovery_ack\": \"  \"}"
   "refused|an agent newline that adds a kms.env line|agent|allowed_rtmr3|${INJECTED}"
   "refused|an agent comma that adds an entry|agent|allowed_mrtd|[\"${HEX},${HEX}\"]"
