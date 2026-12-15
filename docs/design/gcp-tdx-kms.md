@@ -134,8 +134,11 @@ cluster refuses to join. The release, and the branch build in
 Sigstore bundle verifies against `release-node-image-gcp.yaml` on master
 (`scripts/release/kms/verify-node-policy.sh`), and only in the shapes
 `kms.env` carries intact: 96-hex measurements and known non-revoked TCB
-statuses (`uptodate` only without the release's `tcb_recovery_ack`), 1-32 per field (`scripts/release/kms/extract-node-allowlist.sh`,
-asserted again by the `mero-kms` role). Editing the GitHub release is not
+statuses, 1-32 per field (`scripts/release/kms/extract-node-allowlist.sh`,
+asserted again by the `mero-kms` role). The statuses are `uptodate` only,
+or `uptodate` and `outofdate` when the node release carries `tcb_recovery_ack`;
+the extractor passes the acknowledgement on to the role, which refuses a wider
+list without it. Editing the GitHub release is not
 enough to change what an official KMS admits. An agent allowlist (mero-kms
 still accepts one; no release bakes one since the agent image was retired) gets
 the same shape checks (`--check`, and the role) but no signature check. `/challenge` and `/get-key` keep today's protocol:

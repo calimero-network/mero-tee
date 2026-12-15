@@ -83,9 +83,17 @@ on:
           - compact
           - debug
         default: compact
+      tcb_recovery_ack:
+        description: "Emergency TCB recovery only: reason for also allowing outofdate in this probe. Leave empty for uptodate only."
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
+
+env:
+  TCB_RECOVERY_ACK: ${{ inputs.tcb_recovery_ack }}
 
 jobs:
   build:
@@ -259,6 +267,7 @@ jobs:
       merod_version: ${{ needs.build.outputs.merod_version }}
       log_verbosity: ${{ inputs.log_verbosity }}
       log_auth_check: ${{ inputs.log_auth_check }}
+      tcb_recovery_ack: ${{ inputs.tcb_recovery_ack }}
     secrets: inherit
 
   probe-tdx:

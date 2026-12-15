@@ -77,6 +77,11 @@ RTMR0–3 — otherwise it refuses to start. A misconfigured or empty policy fai
 
 ## TCB recovery
 
+An acknowledgement allows `outofdate` on top of `uptodate` and nothing else: `revoked`
+and every other status are refused, and a blank reason counts as none. The `Image
+(mkosi)` branch build and the staging probe take the same `tcb_recovery_ack` input,
+and nothing is inherited between runs.
+
 The rule is `UpToDate` only, and it lives in the signed release policy. CI refuses any
 other list unless the release carries `tcb_recovery_ack`.
 
@@ -92,7 +97,9 @@ release**, never a standing exception:
    `tcb_recovery_ack`.
 3. Dispatch `Release mero-kms` for the same version with the same input. It copies the
    node release's acknowledgement into `kms-attestation-policy.json`, and refuses a KMS
-   whose node allowlist is widened without one.
+   whose node allowlist is widened without one. The acknowledged node release X carries
+   its widened list into KMS release X, because the KMS image bakes in that node
+   release's allowlist. Only a new node release narrows it again.
 4. Cut the **next normal release** with the input empty. Nothing is inherited: the
    default list is `uptodate`, so `outofdate` is gone, and a probe that reports
    `uptodate` while `outofdate` is still allowed fails the run. This is the
