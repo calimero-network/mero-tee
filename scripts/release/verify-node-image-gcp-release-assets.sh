@@ -234,9 +234,11 @@ for required in \
   fi
 done
 
-jq -e --arg tag "${logical_tag}" '
+jq -e -L "$(dirname "${BASH_SOURCE[0]}")" --arg tag "${logical_tag}" 'include "tcb-policy";
   ((.role // "node") == "node") and
   .tag == $tag and
+  (. as $d | all($d.profiles[]; tcb_list_ok(.allowed_tcb_statuses; $d.tcb_recovery_ack))) and
+
   (.profiles.debug.mrtd | type == "string" and test("^[A-Fa-f0-9]{96}$")) and
   (.profiles["debug-read-only"].mrtd | type == "string" and test("^[A-Fa-f0-9]{96}$")) and
   (.profiles["locked-read-only"].mrtd | type == "string" and test("^[A-Fa-f0-9]{96}$")) and

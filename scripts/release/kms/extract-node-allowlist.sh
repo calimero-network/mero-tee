@@ -17,11 +17,13 @@ set -euo pipefail
 #
 # * measurements (MRTD, RTMR0-3): exactly 96 hex characters each, anchored to
 #   the whole string (`\A`/`\z`): `$` also matches before a trailing newline;
-# * TCB statuses: Intel's names, any case, `Revoked` never;
+# * TCB statuses: Intel's names, any case, `Revoked` never, and only `uptodate`
+#   unless the release's `tcb_recovery_ack` is set;
 # * every field present, non-empty and at most MAX_ENTRIES long.
 # The mero-kms role asserts the same shapes where kms.env is rendered.
 
 MAX_ENTRIES=32
+TCB_RULE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RULES="every MRTD/RTMR must be 96 hex characters, every TCB status a known non-revoked one, each list 1-${MAX_ENTRIES} long"
 
 well_formed() {
@@ -48,6 +50,12 @@ fi
 src="${1:?usage: extract-node-allowlist.sh <published-mrtds.json> <profile> <out.json>}"
 profile="${2:?profile is required}"
 out="${3:?output path is required}"
+
+# A widened status list needs the release's acknowledgement (scripts/release/tcb-policy.jq).
+if ! jq -e -L "${TCB_RULE_DIR}" --arg p "${profile}" 'include "tcb-policy"; tcb_list_ok(.profiles[$p].allowed_tcb_statuses; .tcb_recovery_ack)' "${src}" >/dev/null 2>&1; then
+  echo "::error::${src} allows TCB statuses beyond uptodate for ${profile} without a tcb_recovery_ack"
+  exit 1
+fi
 
 jq --arg p "${profile}" '.profiles[$p] | {
     allowed_tcb_statuses, allowed_mrtd,

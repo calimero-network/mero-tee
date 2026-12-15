@@ -66,7 +66,8 @@ expect() {
 
 expect accepted "a well-formed allowlist" "" 'null'
 expect accepted "several measurements and statuses" allowed_mrtd "[\"${HEX}\", \"${HEX^^}\"]"
-expect accepted "any-case known statuses" allowed_tcb_statuses '["uptodate", "SWHardeningNeeded", "OutOfDate"]'
+expect accepted "any-case uptodate" allowed_tcb_statuses '["UPTODATE"]'
+expect refused "outofdate without the recovery acknowledgement" allowed_tcb_statuses '["uptodate", "OutOfDate"]'
 expect refused "a newline that adds a kms.env line" allowed_mrtd "${INJECTED}"
 expect refused "a trailing newline" allowed_rtmr0 "[\"${HEX}\\n\"]"
 expect refused "a comma that adds an entry" allowed_rtmr1 "[\"${HEX},${HEX}\"]"
@@ -80,6 +81,23 @@ expect refused "too many entries" allowed_mrtd "$(jq -n --arg h "${HEX}" '[range
 expect refused "a revoked status" allowed_tcb_statuses '["Revoked"]'
 expect refused "an unknown status" allowed_tcb_statuses '["Anything"]'
 expect refused "a status that adds a kms.env line" allowed_tcb_statuses '["uptodate\nENFORCE_MEASUREMENT_POLICY=false"]'
+
+# A recovery release carries its acknowledgement next to the profiles.
+ack_expect() {
+  local want="$1" name="$2" ack="$3" got
+  policy allowed_tcb_statuses '["uptodate", "outofdate"]' \
+    | jq --argjson a "${ack}" 'if $a == null then . else .tcb_recovery_ack = $a end' > "${TMP}/policy.json"
+  if bash "${EXTRACT}" "${TMP}/policy.json" locked-read-only "${TMP}/out.json" >/dev/null 2>&1; then
+    got=accepted
+  else
+    got=refused
+  fi
+  report "${want}" "${got}" "${name}"
+}
+ack_expect accepted "outofdate with the recovery acknowledgement" '"TCB recovery"'
+ack_expect refused "outofdate with an empty acknowledgement" '""'
+ack_expect refused "outofdate with a non-string acknowledgement" 'true'
+ack_expect refused "outofdate with no acknowledgement" 'null'
 
 # The extracted file is the profile's six fields, values untouched.
 policy "" 'null' > "${TMP}/policy.json"
