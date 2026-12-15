@@ -16,6 +16,11 @@ on:
           - compact
           - debug
         default: compact
+      tcb_recovery_ack:
+        description: "Emergency TCB recovery only: reason for also allowing outofdate in this release. Leave empty for a normal release (uptodate only)."
+        required: false
+        type: string
+        default: ""
 
 concurrency:
   group: mero-tee-release-${{ github.ref }}
@@ -40,6 +45,7 @@ env:
   ITA_POLICY_IDS: ${{ vars.ITA_POLICY_IDS }}
   ITA_POLICY_MUST_MATCH: ${{ vars.ITA_POLICY_MUST_MATCH }}
   CI_LOG_VERBOSITY: ${{ github.event_name == 'workflow_dispatch' && inputs.log_verbosity || 'compact' }}
+  TCB_RECOVERY_ACK: ${{ github.event_name == 'workflow_dispatch' && inputs.tcb_recovery_ack || '' }}
   # Off master, images are named apart and put in a "-dev" family, so a branch
   # build can neither replace a released image nor be booted by mdma. See
   # scripts/release/mkosi/release-image-name.sh.
@@ -718,16 +724,12 @@ jobs:
             echo "::error::Missing external attestation claims file: ${claims_file}"
             exit 1
           fi
-          # --keep-outofdate: since 2026-10-15 the probe hosts report UpToDate, but
-          # the fleet's hosts are being patched in place and some may still report
-          # OutOfDate. Drop it (and outofdate from DEFAULT_ALLOWED_TCB_STATUSES)
-          # once they all report UpToDate.
           python3 scripts/attestation/shared/extract_tdx_policy_candidates.py \
             --claims "${claims_file}" \
             --attest-response "${artifacts_dir}/tee-attest-response.json" \
             --output-json "${artifacts_dir}/measurement-policy-candidates.json" \
             --allow-missing-tcb \
-            --keep-outofdate
+            --require-observed-allowed
 
           mrtd="$(jq -r '.mrtd // empty' "${artifacts_dir}/mrtd.json" | tr '[:upper:]' '[:lower:]')"
           mrtd="${mrtd#0x}"
