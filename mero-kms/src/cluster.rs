@@ -304,6 +304,8 @@ fn check_peer(
             "peer TCB status '{status}' is not in this image's policy"
         )));
     }
+    crate::policy::check_tcb_evaluation_data(verification.tcb_evaluation_data_number)
+        .map_err(ServiceError::TcbStatusRejected)?;
     let theirs = Measurements::of(body);
     if &theirs != own {
         return Err(ServiceError::MeasurementPolicyRejected(format!(
@@ -329,6 +331,8 @@ async fn verify_peer(
             // A mock quote has no TCB; accept it as the policy's first status so
             // the rest of the rule still runs.
             result.tcb_status = policy.allowed_tcb_statuses.first().cloned();
+            result.tcb_evaluation_data_number =
+                Some(calimero_tee_attestation::DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER);
             result
         }
         #[cfg(not(feature = "mock-attestation"))]
@@ -529,12 +533,13 @@ mod tests {
     use super::*;
     use crate::backend::{test_tdx_backend, KEY_LEN};
     use crate::test_util::zero_quote;
+    use calimero_tee_attestation::DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER;
 
     const JOIN_NONCE: [u8; 32] = [0x11; 32];
 
     fn policy() -> AttestationPolicy {
         AttestationPolicy {
-            allowed_tcb_statuses: vec!["uptodate".to_owned(), "outofdate".to_owned()],
+            allowed_tcb_statuses: vec!["uptodate".to_owned()],
             ..AttestationPolicy::default()
         }
     }
@@ -554,7 +559,7 @@ mod tests {
             application_hash_verified: true,
             tcb_status: Some("UpToDate".to_owned()),
             advisory_ids: Vec::new(),
-            tcb_evaluation_data_number: None,
+            tcb_evaluation_data_number: Some(DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER),
             quote,
         }
     }
@@ -599,15 +604,33 @@ mod tests {
     }
 
     #[test]
-    fn an_out_of_date_tcb_passes_when_the_policy_allows_it() {
+    fn an_out_of_date_tcb_is_refused_unless_the_policy_allows_it() {
         let mut result = verified(&own());
         result.tcb_status = Some("OutOfDate".to_owned());
-        check_peer(&result, &own(), &policy()).unwrap();
+        assert!(matches!(
+            check_peer(&result, &own(), &policy()),
+            Err(ServiceError::TcbStatusRejected(_))
+        ));
+        let mut recovery = policy();
+        recovery.allowed_tcb_statuses.push("outofdate".to_owned());
+        check_peer(&result, &own(), &recovery).unwrap();
         result.tcb_status = Some("Revoked".to_owned());
         assert!(matches!(
             check_peer(&result, &own(), &policy()),
             Err(ServiceError::TcbStatusRejected(_))
         ));
+    }
+
+    #[test]
+    fn a_peer_judged_on_collateral_below_the_floor_is_refused() {
+        let mut result = verified(&own());
+        result.tcb_evaluation_data_number = Some(DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER - 1);
+        assert!(matches!(
+            check_peer(&result, &own(), &policy()),
+            Err(ServiceError::TcbStatusRejected(_))
+        ));
+        result.tcb_evaluation_data_number = None;
+        assert!(check_peer(&result, &own(), &policy()).is_err());
     }
 
     #[test]

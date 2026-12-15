@@ -1,5 +1,6 @@
 //! Policy model and startup validation.
 
+use calimero_tee_attestation::DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER;
 use eyre::{bail, Result as EyreResult};
 
 use crate::measurement::HexMeasurement;
@@ -140,6 +141,17 @@ fn entries_overlap(a: &PolicyEntry, b: &PolicyEntry) -> bool {
         .iter()
         .zip(b.register_fields())
         .all(|((_, ours), (_, theirs))| ours.iter().any(|value| theirs.contains(value)))
+}
+
+/// Refuse a TCB status computed against Intel collateral older than core's floor,
+/// or against collateral whose baseline is unknown.
+pub fn check_tcb_evaluation_data(number: Option<u32>) -> Result<(), String> {
+    match number {
+        Some(n) if n >= DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER => Ok(()),
+        _ => Err(format!(
+            "TCB evaluation data number {number:?} is below the floor {DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER}"
+        )),
+    }
 }
 
 /// Fail-fast check at startup: when enforcement is on, there must be at least
@@ -317,5 +329,14 @@ mod tests {
             entries: vec![PolicyEntry::new(Role::Node)],
         };
         assert!(validate_policy_requirements(&policy, true).is_ok());
+    }
+
+    #[test]
+    fn the_evaluation_data_floor_is_the_one_core_enforces() {
+        use calimero_tee_attestation::DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER as FLOOR;
+        assert!(check_tcb_evaluation_data(Some(FLOOR)).is_ok());
+        assert!(check_tcb_evaluation_data(Some(FLOOR + 1)).is_ok());
+        assert!(check_tcb_evaluation_data(Some(FLOOR - 1)).is_err());
+        assert!(check_tcb_evaluation_data(None).is_err());
     }
 }

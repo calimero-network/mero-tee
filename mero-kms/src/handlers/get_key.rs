@@ -602,5 +602,6 @@ fn enforce_tcb_status(
             policy.allowed_tcb_statuses.join(", ")
         )));
     }
-    Ok(())
+    crate::policy::check_tcb_evaluation_data(verification_result.tcb_evaluation_data_number)
+        .map_err(ServiceError::TcbStatusRejected)
 }
