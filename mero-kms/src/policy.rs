@@ -143,6 +143,14 @@ fn entries_overlap(a: &PolicyEntry, b: &PolicyEntry) -> bool {
         .all(|((_, ours), (_, theirs))| ours.iter().any(|value| theirs.contains(value)))
 }
 
+/// Refuse a revoked platform whatever the allowlist says.
+pub fn check_tcb_not_revoked(status: &str) -> Result<(), String> {
+    if status.eq_ignore_ascii_case("revoked") {
+        return Err("TCB status 'Revoked' is never allowed".to_owned());
+    }
+    Ok(())
+}
+
 /// Refuse a TCB status computed against Intel collateral older than core's floor,
 /// or against collateral whose baseline is unknown.
 pub fn check_tcb_evaluation_data(number: Option<u32>) -> Result<(), String> {

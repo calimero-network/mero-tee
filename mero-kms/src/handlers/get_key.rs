@@ -590,6 +590,8 @@ fn enforce_tcb_status(
             "Quote verification did not provide a TCB status".to_owned(),
         )
     })?;
+    crate::policy::check_tcb_not_revoked(&actual_tcb_status)
+        .map_err(ServiceError::TcbStatusRejected)?;
     let normalized = actual_tcb_status.to_ascii_lowercase();
     if !policy
         .allowed_tcb_statuses

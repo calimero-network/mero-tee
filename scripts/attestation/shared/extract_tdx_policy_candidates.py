@@ -343,17 +343,20 @@ def report_observed_vs_allowed(
 
 
 def require_acknowledged_allowlist(allowed: List[str], recovery_ack: Optional[str]) -> None:
-    """Fail unless ``allowed`` is the default list or the release carries an acknowledgement.
+    """Fail unless ``allowed`` is the default list, or the recovery list with an acknowledgement.
 
     The acknowledgement belongs to one release run, so the next normal release has
     none and is held to the default list again.
     """
-    if allowed == DEFAULT_ALLOWED_TCB_STATUSES or (recovery_ack and recovery_ack.strip()):
+    statuses = sorted(set(allowed))
+    if statuses == sorted(DEFAULT_ALLOWED_TCB_STATUSES):
+        return
+    if statuses == sorted(RECOVERY_ALLOWED_TCB_STATUSES) and recovery_ack and recovery_ack.strip():
         return
     message = (
-        f"The policy allows TCB statuses {', '.join(allowed)}, not only "
-        f"{', '.join(DEFAULT_ALLOWED_TCB_STATUSES)}. Only an acknowledged emergency release "
-        "may do that: run the release with --tcb-recovery-ack <reason>, or drop the extra statuses."
+        f"The policy allows TCB statuses {', '.join(allowed)}. It must be exactly "
+        f"{', '.join(DEFAULT_ALLOWED_TCB_STATUSES)}, or with --tcb-recovery-ack <reason> exactly "
+        f"{', '.join(RECOVERY_ALLOWED_TCB_STATUSES)}."
     )
     print(f"::error::{message}")
     raise RuntimeError(message)

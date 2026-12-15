@@ -58,6 +58,10 @@ ack_cases = [
     (["outofdate"], None, True, "outofdate alone without the acknowledgement"),
     (["uptodate", "swhardeningneeded"], None, True, "any other widening needs it too"),
     (["uptodate"], ACK, False, "an acknowledgement on the strict list is harmless"),
+    (["uptodate", "revoked"], ACK, True, "revoked is never allowed, acknowledged or not"),
+    (["uptodate", "swhardeningneeded"], ACK, True, "an acknowledgement allows outofdate only"),
+    (["outofdate"], ACK, True, "uptodate stays in the list"),
+    (["uptodate", "outofdate"], "  \t\n", True, "a whitespace-only acknowledgement is none"),
 ]
 for allowed, ack, should_fail, why in ack_cases:
     expect(outcome(require_acknowledged_allowlist, allowed, ack), should_fail, why, "tcb-recovery-ack")

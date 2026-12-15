@@ -45,7 +45,7 @@ allowlist() {
   jq -n --arg h "${HEX}" --arg f "${field}" --argjson v "${value}" '
     {allowed_tcb_statuses: ["UpToDate"], allowed_mrtd: [$h],
      allowed_rtmr0: [$h], allowed_rtmr1: [$h], allowed_rtmr2: [$h], allowed_rtmr3: [$h]}
-    | if $f == "" then . elif $v == null then del(.[$f]) else .[$f] = $v end'
+    | if $f == "" then . elif $f == "*" then . + $v elif $v == null then del(.[$f]) else .[$f] = $v end'
 }
 
 # A published-mrtds.json whose locked-read-only profile is that allowlist.
@@ -84,8 +84,8 @@ expect refused "a status that adds a kms.env line" allowed_tcb_statuses '["uptod
 
 # A recovery release carries its acknowledgement next to the profiles.
 ack_expect() {
-  local want="$1" name="$2" ack="$3" got
-  policy allowed_tcb_statuses '["uptodate", "outofdate"]' \
+  local want="$1" name="$2" ack="$3" list="${4:-[\"uptodate\", \"outofdate\"]}" got
+  policy allowed_tcb_statuses "${list}" \
     | jq --argjson a "${ack}" 'if $a == null then . else .tcb_recovery_ack = $a end' > "${TMP}/policy.json"
   if bash "${EXTRACT}" "${TMP}/policy.json" locked-read-only "${TMP}/out.json" >/dev/null 2>&1; then
     got=accepted
@@ -98,6 +98,17 @@ ack_expect accepted "outofdate with the recovery acknowledgement" '"TCB recovery
 ack_expect refused "outofdate with an empty acknowledgement" '""'
 ack_expect refused "outofdate with a non-string acknowledgement" 'true'
 ack_expect refused "outofdate with no acknowledgement" 'null'
+ack_expect refused "outofdate with a whitespace-only acknowledgement" '"  \t"'
+ack_expect refused "revoked with the acknowledgement" '"TCB recovery"' '["uptodate", "Revoked"]'
+ack_expect refused "another status with the acknowledgement" '"TCB recovery"' '["uptodate", "SWHardeningNeeded"]'
+
+# The acknowledgement travels with the extracted allowlist, so the role can check it.
+ack_expect accepted "outofdate with the acknowledgement, extracted" '"TCB recovery"'
+if [[ "$(jq -r '.tcb_recovery_ack' "${TMP}/out.json")" == "TCB recovery" ]]; then
+  report carried carried "the extracted allowlist carries the acknowledgement"
+else
+  report carried "dropped" "the extracted allowlist carries the acknowledgement"
+fi
 
 # The extracted file is the profile's six fields, values untouched.
 policy "" 'null' > "${TMP}/policy.json"
@@ -130,6 +141,9 @@ check_expect accepted "a well-formed allowlist" "" 'null'
 check_expect refused "a newline that adds a kms.env line" allowed_rtmr3 "${INJECTED}"
 check_expect refused "a comma that adds an entry" allowed_mrtd "[\"${HEX},${HEX}\"]"
 check_expect refused "a missing field" allowed_rtmr2 'null'
+check_expect refused "outofdate without the recovery acknowledgement" allowed_tcb_statuses '["uptodate", "outofdate"]'
+check_expect accepted "outofdate with the recovery acknowledgement" "*" '{"allowed_tcb_statuses": ["uptodate", "outofdate"], "tcb_recovery_ack": "TCB recovery"}'
+check_expect refused "another status with the acknowledgement" "*" '{"allowed_tcb_statuses": ["uptodate", "SWHardeningNeeded"], "tcb_recovery_ack": "TCB recovery"}'
 
 # A policy without its Sigstore bundle never reaches a KMS image.
 mkdir -p "${TMP}/unsigned"
@@ -153,6 +167,9 @@ role_cases=(
   "refused|a comma that adds an entry|node|allowed_rtmr1|[\"${HEX},${HEX}\"]"
   "refused|a status that adds a kms.env line|node|allowed_tcb_statuses|[\"uptodate\\nENFORCE_MEASUREMENT_POLICY=false\"]"
   "refused|a string, not a list|node|allowed_rtmr2|\"${HEX}\""
+  "refused|outofdate without the recovery acknowledgement|node|allowed_tcb_statuses|[\"uptodate\", \"outofdate\"]"
+  "accepted|outofdate with the recovery acknowledgement|node|*|{\"allowed_tcb_statuses\": [\"uptodate\", \"outofdate\"], \"tcb_recovery_ack\": \"TCB recovery\"}"
+  "refused|outofdate with a blank acknowledgement|node|*|{\"allowed_tcb_statuses\": [\"uptodate\", \"outofdate\"], \"tcb_recovery_ack\": \"  \"}"
   "refused|an agent newline that adds a kms.env line|agent|allowed_rtmr3|${INJECTED}"
   "refused|an agent comma that adds an entry|agent|allowed_mrtd|[\"${HEX},${HEX}\"]"
   "refused|an agent short measurement|agent|allowed_rtmr1|[\"${HEX:1}\"]"
@@ -202,7 +219,8 @@ tasks = yaml.safe_load(open(f"{repo}/mero-tee/ansible/roles/mero-kms/tasks/main.
 wanted = {"Read the node allowlist this KMS serves", "Refuse an empty node allowlist",
           "Refuse a node allowlist value kms.env could not carry intact",
           "Read the agent allowlist this KMS serves", "Refuse an empty agent allowlist",
-          "Refuse an agent allowlist value kms.env could not carry intact"}
+          "Refuse an agent allowlist value kms.env could not carry intact",
+          "Refuse a TCB status list wider than uptodate without the recovery acknowledgement"}
 kept = [task for task in tasks if task.get("name") in wanted]
 assert len(kept) == len(wanted), "the mero-kms role's allowlist tasks were renamed or removed"
 yaml.safe_dump(kept, open(f"{tmp}/allowlist-tasks.yml", "w"), sort_keys=False)

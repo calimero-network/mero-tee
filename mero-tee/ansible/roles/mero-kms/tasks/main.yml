@@ -47,6 +47,17 @@
     - { field: allowed_rtmr2, pattern: '[0-9A-Fa-f]{96}\Z', shape: '96 hex characters' }
     - { field: allowed_rtmr3, pattern: '[0-9A-Fa-f]{96}\Z', shape: '96 hex characters' }
 
+# Only an acknowledged emergency release (tcb_recovery_ack, set by
+# extract-node-allowlist.sh) may add outofdate to uptodate; nothing else is allowed.
+- name: Refuse a TCB status list wider than uptodate without the recovery acknowledgement
+  assert:
+    that:
+      - >-
+        (kms_node_policy.allowed_tcb_statuses | map('lower') | unique | sort) == ['uptodate']
+        or ((kms_node_policy.allowed_tcb_statuses | map('lower') | unique | sort) == ['outofdate', 'uptodate']
+        and (kms_node_policy.tcb_recovery_ack | default('') | string | trim | length > 0))
+    fail_msg: "The node allowlist's allowed_tcb_statuses is not [uptodate] and carries no tcb_recovery_ack for [uptodate, outofdate]."
+
 # The agent entry is matched on its own (see docs/design/private-agents.md), so
 # a quote must match all five of its registers to be released an agent key.
 - name: Read the agent allowlist this KMS serves

@@ -144,6 +144,23 @@ fn test_policy_rejects_collateral_below_the_evaluation_floor() {
 }
 
 #[test]
+fn test_policy_rejects_revoked_even_when_the_allowlist_names_it() {
+    let mut verification = policy_verification_result(0x55);
+    verification.tcb_status = Some("Revoked".to_owned());
+    let config = Config {
+        attestation_policy: AttestationPolicy {
+            enforce_measurement_policy: true,
+            allowed_tcb_statuses: vec!["uptodate".to_owned(), "revoked".to_owned()],
+            ..AttestationPolicy::default()
+        },
+        ..Config::default()
+    };
+
+    let result = get_key::enforce_attestation_policy(&config, &verification);
+    assert!(matches!(result, Err(ServiceError::TcbStatusRejected(_))));
+}
+
+#[test]
 fn test_policy_rejects_untrusted_mrtd() {
     let mut verification = policy_verification_result(0x22);
     verification.tcb_status = Some("UpToDate".to_owned());

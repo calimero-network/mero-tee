@@ -44,6 +44,10 @@ if [[ "${1:-}" == "--check" ]]; then
     echo "::error::${file} is not a well-formed allowlist: ${RULES}"
     exit 1
   fi
+  if ! jq -e -L "${TCB_RULE_DIR}" 'include "tcb-policy"; tcb_list_ok(.allowed_tcb_statuses; .tcb_recovery_ack)' "${file}" >/dev/null 2>&1; then
+    echo "::error::${file} allows TCB statuses beyond uptodate without a tcb_recovery_ack"
+    exit 1
+  fi
   exit 0
 fi
 
@@ -57,10 +61,10 @@ if ! jq -e -L "${TCB_RULE_DIR}" --arg p "${profile}" 'include "tcb-policy"; tcb_
   exit 1
 fi
 
-jq --arg p "${profile}" '.profiles[$p] | {
+jq --arg p "${profile}" '.tcb_recovery_ack as $ack | .profiles[$p] | {
     allowed_tcb_statuses, allowed_mrtd,
     allowed_rtmr0, allowed_rtmr1, allowed_rtmr2, allowed_rtmr3
-  }' "${src}" > "${out}.tmp"
+  } + (if $ack then {tcb_recovery_ack: $ack} else {} end)' "${src}" > "${out}.tmp"
 
 if ! well_formed "${out}.tmp"; then
   rm -f "${out}.tmp"

@@ -1,4 +1,6 @@
-# A TCB status list other than ["uptodate"] is allowed only with a non-empty
-# acknowledgement string: the release is an emergency TCB recovery.
+# A TCB status list is ["uptodate"], or with a non-blank acknowledgement string
+# (an emergency TCB recovery release) ["uptodate", "outofdate"]. Nothing else.
 def tcb_list_ok($list; $ack):
-  ($list | map(ascii_downcase)) == ["uptodate"] or ($ack | type == "string" and length > 0);
+  ($list | map(ascii_downcase) | unique) as $l
+  | $l == ["uptodate"]
+    or ($l == ["outofdate", "uptodate"] and ($ack | type == "string" and test("\\S")));

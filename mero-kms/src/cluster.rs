@@ -295,6 +295,7 @@ fn check_peer(
     let status = verification.tcb_status.as_deref().ok_or_else(|| {
         ServiceError::TcbStatusRejected("peer quote has no TCB status".to_owned())
     })?;
+    crate::policy::check_tcb_not_revoked(status).map_err(ServiceError::TcbStatusRejected)?;
     if !policy
         .allowed_tcb_statuses
         .iter()
@@ -617,6 +618,18 @@ mod tests {
         result.tcb_status = Some("Revoked".to_owned());
         assert!(matches!(
             check_peer(&result, &own(), &policy()),
+            Err(ServiceError::TcbStatusRejected(_))
+        ));
+    }
+
+    #[test]
+    fn a_revoked_peer_is_refused_even_when_the_policy_names_it() {
+        let mut result = verified(&own());
+        result.tcb_status = Some("Revoked".to_owned());
+        let mut named = policy();
+        named.allowed_tcb_statuses.push("revoked".to_owned());
+        assert!(matches!(
+            check_peer(&result, &own(), &named),
             Err(ServiceError::TcbStatusRejected(_))
         ));
     }

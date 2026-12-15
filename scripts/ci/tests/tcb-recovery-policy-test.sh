@@ -65,6 +65,9 @@ assemble "KMS list widened without acknowledgement" refused "${WIDE}" "${UP}" nu
 assemble "node list widened without acknowledgement" refused "${UP}" "${WIDE}" null null
 assemble "KMS list widened with its acknowledgement" accepted "${WIDE}" "${UP}" "${ACK}" null
 assemble "node list widened with the node release's acknowledgement" accepted "${UP}" "${WIDE}" null "${ACK}"
+assemble "KMS list with revoked and the acknowledgement" refused '["uptodate","revoked"]' "${UP}" "${ACK}" null
+assemble "node list with another status and the acknowledgement" refused "${UP}" '["uptodate","swhardeningneeded"]' null "${ACK}"
+assemble "KMS list widened with a whitespace-only acknowledgement" refused "${WIDE}" "${UP}" '"  "' null
 assemble "KMS list widened with only the node's acknowledgement" refused "${WIDE}" "${UP}" null "${ACK}"
 
 # The acknowledgement is carried into the signed policy; a normal release has none.
