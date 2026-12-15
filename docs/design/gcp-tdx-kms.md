@@ -78,11 +78,14 @@ also:
 - **not be a debug TD.** The `TDATTRIBUTES` debug bit leaves the measurements
   unchanged but lets the host read TD memory, so a debug TD is refused whatever
   it measures as.
-- **carry a TCB status in the image's baked policy.** Measurements are compared
-  exactly; the TCB status is not required to be `UpToDate`. When Intel publishes
-  a new TCB level, quotes read `OutOfDate` until Google patches the hosts. A
-  strict rule would refuse every replica restarted in that window, and one
-  maintenance wave could drain the cluster.
+- **carry TCB status `UpToDate`.** Measurements are compared exactly, and the
+  baked policy lists `uptodate` only, the same rule every verifier applies. The
+  TCB verdict must also come from Intel collateral at or above the
+  `tcbEvaluationDataNumber` floor core enforces (the KMS uses core's constant).
+  When Intel raises the TCB level, quotes read `OutOfDate` until Google patches
+  the hosts, and a replica restarted in that window is refused. The remedy is an
+  acknowledged emergency release that also allows `outofdate`, and the next
+  normal release drops it (see TCB recovery in the policy management flow).
 
 ### The image holds no secrets
 
@@ -131,7 +134,7 @@ cluster refuses to join. The release, and the branch build in
 Sigstore bundle verifies against `release-node-image-gcp.yaml` on master
 (`scripts/release/kms/verify-node-policy.sh`), and only in the shapes
 `kms.env` carries intact: 96-hex measurements and known non-revoked TCB
-statuses, 1-32 per field (`scripts/release/kms/extract-node-allowlist.sh`,
+statuses (`uptodate` only without the release's `tcb_recovery_ack`), 1-32 per field (`scripts/release/kms/extract-node-allowlist.sh`,
 asserted again by the `mero-kms` role). Editing the GitHub release is not
 enough to change what an official KMS admits. An agent allowlist (mero-kms
 still accepts one; no release bakes one since the agent image was retired) gets

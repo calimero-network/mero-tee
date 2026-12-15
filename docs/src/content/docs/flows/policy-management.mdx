@@ -35,13 +35,13 @@ image is built, so it is covered by the KMS's own measurements.
   "kms": { "provider": "mero-kms" },
   "merod_config_path": "tee.kms.attestation",
   "policy": {
-    "kms_allowed_tcb_statuses": ["uptodate", "outofdate"],
+    "kms_allowed_tcb_statuses": ["uptodate"],
     "kms_allowed_mrtd":  ["<96-hex MRTD>"],
     "kms_allowed_rtmr0": ["<96-hex>"],
     "kms_allowed_rtmr1": ["<96-hex>"],
     "kms_allowed_rtmr2": ["<96-hex>"],
     "kms_allowed_rtmr3": ["<96-hex>"],
-    "node_allowed_tcb_statuses": ["uptodate", "outofdate"],
+    "node_allowed_tcb_statuses": ["uptodate"],
     "node_allowed_mrtd":  ["<96-hex MRTD>"],
     "node_allowed_rtmr0": ["<96-hex>"],
     "node_allowed_rtmr1": ["<96-hex>"],
@@ -51,6 +51,9 @@ image is built, so it is covered by the KMS's own measurements.
 }
 ```
 
+A recovery release adds one optional top-level field, `"tcb_recovery_ack": "<reason>"`
+(see [TCB recovery](#tcb-recovery)). Readers that do not know it ignore it.
+
 - `kms_allowed_*` are the KMS image's MRTD and RTMR0–3, measured by booting it as a
   cluster on real TDX VMs and verifying the quotes with Intel Trust Authority. merod
   requires them of the KMS's `/attest` quote, and refuses a debug TD.
@@ -58,7 +61,9 @@ image is built, so it is covered by the KMS's own measurements.
   bakes in.
 - Each measurement is a validated TDX register value — 48 bytes / 96 hex characters,
   normalized to lowercase without a `0x` prefix. The TCB lists are declared release
-  inputs, not readings (see the [release pipeline](/operate/release-pipeline/)).
+  inputs, not readings (see the [release pipeline](/operate/release-pipeline/)), and
+  are `["uptodate"]` for every verifier: KMS judging nodes, nodes judging the KMS,
+  peers and clients.
 - merod verifies the document's keyless Sigstore signature (`.sig`, `.bundle.json`;
   a Fulcio certificate for the `Release mero-kms` workflow on `refs/heads/master` of
   `calimero-network/mero-tee`) before trusting it. The profile-less
@@ -69,6 +74,33 @@ An empty allowlist means "reject", not "allow anything". At startup, when enforc
 on, the KMS requires a non-empty allowlist for TCB status and for every one of MRTD and
 RTMR0–3 — otherwise it refuses to start. A misconfigured or empty policy fails closed.
 :::
+
+## TCB recovery
+
+The rule is `UpToDate` only, and it lives in the signed release policy. CI refuses any
+other list unless the release carries `tcb_recovery_ack`.
+
+When Intel raises the TCB level, every host reads `OutOfDate` until Google patches it,
+and a strict policy admits nothing. The way out is an **acknowledged emergency
+release**, never a standing exception:
+
+1. Confirm the cause: a probe quote reports `OutOfDate` with a
+   `tcbEvaluationDataNumber` at or above the floor (20), so Intel's baseline is
+   current and the host is behind it.
+2. Dispatch `Release mero-tee` with `tcb_recovery_ack` set to the reason. Its probes
+   then allow `uptodate` and `outofdate`, and `published-mrtds.json` carries
+   `tcb_recovery_ack`.
+3. Dispatch `Release mero-kms` for the same version with the same input. It copies the
+   node release's acknowledgement into `kms-attestation-policy.json`, and refuses a KMS
+   whose node allowlist is widened without one.
+4. Cut the **next normal release** with the input empty. Nothing is inherited: the
+   default list is `uptodate`, so `outofdate` is gone, and a probe that reports
+   `uptodate` while `outofdate` is still allowed fails the run. This is the
+   `tcb-outofdate-gate-test.sh` gate in CI.
+
+Not done, on purpose: a strict policy with no escape, an automatic grace period, judging
+against older Intel collateral (core refuses a baseline below the floor, and the KMS
+applies the same constant), and a date-based expiry.
 
 ## Profiles and cohort separation
 
