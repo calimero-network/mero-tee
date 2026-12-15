@@ -77,13 +77,13 @@ RTMR0–3 — otherwise it refuses to start. A misconfigured or empty policy fai
 
 ## TCB recovery
 
+The rule is `UpToDate` only, and it lives in the signed release policy. CI refuses any
+other list unless the release carries `tcb_recovery_ack`.
+
 An acknowledgement allows `outofdate` on top of `uptodate` and nothing else: `revoked`
 and every other status are refused, and a blank reason counts as none. The `Image
 (mkosi)` branch build and the staging probe take the same `tcb_recovery_ack` input,
 and nothing is inherited between runs.
-
-The rule is `UpToDate` only, and it lives in the signed release policy. CI refuses any
-other list unless the release carries `tcb_recovery_ack`.
 
 When Intel raises the TCB level, every host reads `OutOfDate` until Google patches it,
 and a strict policy admits nothing. The way out is an **acknowledged emergency
