@@ -111,15 +111,12 @@ A run that never started (`startup_failure`) cannot be re-run: land a commit on 
    :::caution[Measurements are observed; the TCB allowlist is declared]
    MRTD and RTMR0–3 are necessarily taken from the probe's own quote — they *are*
    the thing being published. The accepted TCB statuses are not: they come from
-   `--allowed-tcb-status` (default `uptodate`), never from what the probe
-   reported. Every verifier accepts `UpToDate` only, so every probe call site
-   passes `--require-observed-allowed`: a probe host that reports anything else
-   fails the run instead of publishing a policy that rejects it. Any other list
-   fails unless the release carries `--tcb-recovery-ack <reason>`, set by the
-   `tcb_recovery_ack` input of `Release mero-tee` and `Release mero-kms` (see
-   [TCB recovery](/flows/policy-management/#tcb-recovery)). The acknowledgement
-   belongs to one run, so the next release without it is held to `uptodate`
-   again. Deriving the list from the probe is how releases 2.3.48–2.3.52 each
+   `--allowed-tcb-status` (default `uptodate`, see below), never from what the probe
+   reported. The list is `uptodate`, plus `outofdate` with `--allow-outofdate`
+   (the `allow_outofdate` input, default on, because cloud hosts lag Intel's TCB
+   updates); see [TCB strictness](/flows/policy-management/#tcb-strictness). Every
+   probe call site passes `--require-observed-allowed`: a probe host whose status
+   the policy rejects fails the run. Deriving the list from the probe is how releases 2.3.48–2.3.52 each
    shipped `allowed_tcb_statuses: ["outofdate"]`, a policy that accepted only a
    stale host and would have rejected every patched one, so the fleet would have
    broken on being updated.

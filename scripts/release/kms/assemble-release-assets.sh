@@ -118,9 +118,7 @@ for profile in "${profiles[@]}"; do
     'include "tcb-policy";
     ($kms[0].policy) as $k
     | ($node[0].profiles[$profile]) as $n
-    | ($kms[0].tcb_recovery_ack) as $k_ack
-    | ($node[0].tcb_recovery_ack) as $n_ack
-    | if tcb_list_ok($k.allowed_tcb_statuses; $k_ack) and tcb_list_ok($n.allowed_tcb_statuses; $n_ack) then . else error("a TCB status list beyond uptodate has no acknowledgement") end
+    | if tcb_list_ok($k.allowed_tcb_statuses) and tcb_list_ok($n.allowed_tcb_statuses) then . else error("a TCB status list is neither uptodate nor uptodate and outofdate") end
     | {
       schema_version: 1,
       role: "kms",
@@ -168,7 +166,7 @@ for profile in "${profiles[@]}"; do
         node_allowed_rtmr3: $n.allowed_rtmr3
       },
       merod_config_path: "tee.kms.attestation"
-    } + (if ($k_ack // $n_ack) then {tcb_recovery_ack: ($k_ack // $n_ack)} else {} end)' > "${out}/kms-attestation-policy.${profile}.json"
+    }' > "${out}/kms-attestation-policy.${profile}.json"
 done
 cp "${out}/kms-attestation-policy.locked-read-only.json" "${out}/kms-attestation-policy.json"
 

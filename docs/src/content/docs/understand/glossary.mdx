@@ -210,8 +210,8 @@ Core.
 **TCB (Trusted Computing Base)** — the hardware/firmware/software critical to a
 TEE's security. A quote reports a **TCB status** (e.g. `UpToDate`,
 `SWHardeningNeeded`, `OutOfDate`); the policy allowlists which are acceptable
-(`uptodate` only, for every verifier; an acknowledged emergency release may also
-allow `outofdate`, see [TCB recovery](/flows/policy-management/#tcb-recovery)).
+(`uptodate`, and by default `outofdate` too because cloud hosts lag Intel; see
+[TCB strictness](/flows/policy-management/#tcb-strictness)).
 The allowlist is a *declared* release input, not a
 reading taken from the release probe host — see
 [release pipeline](/operate/release-pipeline/).

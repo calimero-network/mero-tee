@@ -8,7 +8,7 @@ MRTD and RTMR0–3 are taken from **merod** ``data.quote.body`` when present (sa
 TCB status strings still come from ITA token claims (not present as plain text in the
 quote blob we parse here). They are recorded as an *observation* of the probe host and
 do NOT become the policy: ``allowed_tcb_statuses`` is the declared ``--allowed-tcb-status``
-set (default ``uptodate`` only; any other list needs ``--tcb-recovery-ack``). Deriving the allowlist from whatever the probe happened to
+set (``uptodate``, plus ``outofdate`` with ``--allow-outofdate``). Deriving the allowlist from whatever the probe happened to
 report is how releases 2.3.48-2.3.52 all shipped ``["outofdate"]`` -- a policy that
 rejects a fully patched host and accepts only a stale one.
 
@@ -263,28 +263,25 @@ def extract_tcb_status_candidates(payload: Any) -> List[Tuple[str, str, str]]:
     return out
 
 
-# The declared default: every verifier accepts `uptodate` only. Core enforces it
-# (`DEFAULT_ALLOWED_TCB_STATUS`) and an empty allowlist fails closed to it, so it
-# must always be present; a wider list is a TCB recovery release and needs
-# `--tcb-recovery-ack`.
+# The strict list. Core enforces `uptodate` (`DEFAULT_ALLOWED_TCB_STATUS`) and an
+# empty allowlist fails closed to it, so it must always be present.
 DEFAULT_ALLOWED_TCB_STATUSES = ["uptodate"]
-# What an acknowledged emergency release allows: Intel raised the TCB level and
-# the cloud host is not patched yet.
-RECOVERY_ALLOWED_TCB_STATUSES = ["uptodate", "outofdate"]
+# With --allow-outofdate: cloud hosts lag Intel's TCB updates and Calimero cannot patch them.
+OUTOFDATE_ALLOWED_TCB_STATUSES = ["uptodate", "outofdate"]
 
 
 def resolve_allowed_tcb_statuses(
-    raw_values: Optional[List[str]], recovery_ack: Optional[str] = None
+    raw_values: Optional[List[str]], allow_outofdate: bool = False
 ) -> List[str]:
     """Normalize the declared ``--allowed-tcb-status`` set, defaulting to ``uptodate``.
 
-    An acknowledged recovery release defaults to ``uptodate,outofdate`` instead.
+    ``allow_outofdate`` defaults it to ``uptodate,outofdate`` instead.
 
     Deliberately independent of what the probe reported. Order is preserved and
     duplicates dropped so the emitted array is stable across runs on one input.
     """
     if raw_values is None:
-        return list(RECOVERY_ALLOWED_TCB_STATUSES if recovery_ack else DEFAULT_ALLOWED_TCB_STATUSES)
+        return list(OUTOFDATE_ALLOWED_TCB_STATUSES if allow_outofdate else DEFAULT_ALLOWED_TCB_STATUSES)
 
     resolved: List[str] = []
     for raw in raw_values:
@@ -342,45 +339,17 @@ def report_observed_vs_allowed(
     print(f"WARNING: {message}", file=sys.stderr)
 
 
-def require_acknowledged_allowlist(allowed: List[str], recovery_ack: Optional[str]) -> None:
-    """Fail unless ``allowed`` is the default list, or the recovery list with an acknowledgement.
+def require_valid_allowlist(allowed: List[str]) -> None:
+    """Fail unless ``allowed`` is ``uptodate``, or ``uptodate`` and ``outofdate``.
 
-    The acknowledgement belongs to one release run, so the next normal release has
-    none and is held to the default list again.
+    ``revoked``, any other status and a list without ``uptodate`` are never valid.
     """
     statuses = sorted(set(allowed))
-    if statuses == sorted(DEFAULT_ALLOWED_TCB_STATUSES):
-        return
-    if statuses == sorted(RECOVERY_ALLOWED_TCB_STATUSES) and recovery_ack and recovery_ack.strip():
+    if statuses in (sorted(DEFAULT_ALLOWED_TCB_STATUSES), sorted(OUTOFDATE_ALLOWED_TCB_STATUSES)):
         return
     message = (
         f"The policy allows TCB statuses {', '.join(allowed)}. It must be exactly "
-        f"{', '.join(DEFAULT_ALLOWED_TCB_STATUSES)}, or with --tcb-recovery-ack <reason> exactly "
-        f"{', '.join(RECOVERY_ALLOWED_TCB_STATUSES)}."
-    )
-    print(f"::error::{message}")
-    raise RuntimeError(message)
-
-
-def require_outofdate_review(
-    observed: List[str],
-    allowed: List[str],
-    *,
-    acknowledged: bool,
-) -> None:
-    """Fail once a probe host reports ``uptodate`` while ``outofdate`` is still allowed.
-
-    ``outofdate`` is only for an acknowledged recovery release. A probe host that
-    reports ``uptodate`` means the hosts are patched, so accepting ``outofdate``
-    only admits hosts with known, fixed vulnerabilities; the release must drop it
-    unless it carries the acknowledgement.
-    """
-    if "uptodate" not in observed or "outofdate" not in allowed or acknowledged:
-        return
-    message = (
-        "The probe host reports TCB status uptodate, but the policy still accepts "
-        "outofdate. Drop outofdate (run without --tcb-recovery-ack) or keep the "
-        "acknowledged recovery release."
+        f"{', '.join(DEFAULT_ALLOWED_TCB_STATUSES)} or {', '.join(OUTOFDATE_ALLOWED_TCB_STATUSES)}."
     )
     print(f"::error::{message}")
     raise RuntimeError(message)
@@ -428,18 +397,17 @@ def main() -> int:
         action="store_true",
         help=(
             "Fail instead of warning when the probe host's own TCB status is not in "
-            "the allowed set. Flip this on once the probe fleet reports 'uptodate', "
-            "so the inconsistency cannot come back silently."
+            "the allowed set. Release probes pass it, so a host the release would "
+            "reject fails the run."
         ),
     )
     parser.add_argument(
-        "--tcb-recovery-ack",
-        default=os.environ.get("TCB_RECOVERY_ACK", ""),
-        metavar="REASON",
+        "--allow-outofdate",
+        action=argparse.BooleanOptionalAction,
+        default=os.environ.get("ALLOW_OUTOFDATE", "").lower() == "true",
         help=(
-            "Acknowledge an emergency TCB recovery release, which also allows 'outofdate'. "
-            "Recorded in the signed policy; any list other than 'uptodate' fails without it. "
-            "Defaults to $TCB_RECOVERY_ACK."
+            "Also accept TCB status 'outofdate' (default: $ALLOW_OUTOFDATE). Cloud hosts lag "
+            "Intel's TCB updates, so releases that run there turn it on."
         ),
     )
     args = parser.parse_args()
@@ -460,18 +428,12 @@ def main() -> int:
         )
 
     observed_tcb_statuses = [value for value, _, _ in tcb_candidates]
-    recovery_ack = args.tcb_recovery_ack.strip()
-    allowed_tcb_statuses = resolve_allowed_tcb_statuses(args.allowed_tcb_status, recovery_ack)
-    require_acknowledged_allowlist(allowed_tcb_statuses, recovery_ack)
+    allowed_tcb_statuses = resolve_allowed_tcb_statuses(args.allowed_tcb_status, args.allow_outofdate)
+    require_valid_allowlist(allowed_tcb_statuses)
     report_observed_vs_allowed(
         observed_tcb_statuses,
         allowed_tcb_statuses,
         require_observed_allowed=args.require_observed_allowed,
-    )
-    require_outofdate_review(
-        observed_tcb_statuses,
-        allowed_tcb_statuses,
-        acknowledged=bool(recovery_ack),
     )
 
     allowed_mrtd = [mrtd[0]]
@@ -499,7 +461,6 @@ def main() -> int:
             ],
         },
         "observed_tcb_statuses": observed_tcb_statuses,
-        **({"tcb_recovery_ack": recovery_ack} if recovery_ack else {}),
         "policy": {
             "allowed_tcb_statuses": allowed_tcb_statuses,
             "allowed_mrtd": allowed_mrtd,

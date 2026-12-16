@@ -214,10 +214,7 @@ jq -n \
         }
       )
     }
-  } + (
-    ($debug_policy[0].tcb_recovery_ack // $debug_ro_policy[0].tcb_recovery_ack // $locked_ro_policy[0].tcb_recovery_ack) as $ack
-    | if $ack then {tcb_recovery_ack: $ack} else {} end
-  )' > artifacts/published-mrtds.json
+  }' > artifacts/published-mrtds.json
 
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   {
@@ -232,7 +229,7 @@ fi
 
 jq -e -L "$(dirname "${BASH_SOURCE[0]}")/.." 'include "tcb-policy";
   .role == "node" and
-  (. as $d | all($d.profiles[]; tcb_list_ok(.allowed_tcb_statuses; $d.tcb_recovery_ack))) and
+  all(.profiles[]; tcb_list_ok(.allowed_tcb_statuses)) and
   (.profiles.debug.allowed_tcb_statuses | type == "array" and length > 0 and (index("uptodate") != null)) and
   (.profiles.debug.allowed_mrtd | type == "array" and length > 0) and
   (.profiles.debug.allowed_rtmr0 | type == "array" and length > 0) and

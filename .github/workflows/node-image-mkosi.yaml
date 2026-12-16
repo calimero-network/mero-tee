@@ -83,17 +83,17 @@ on:
           - compact
           - debug
         default: compact
-      tcb_recovery_ack:
-        description: "Emergency TCB recovery only: reason for also allowing outofdate in this probe. Leave empty for uptodate only."
+      allow_outofdate:
+        description: "Also accept TCB status outofdate (cloud hosts lag Intel's TCB updates). Turn off for an uptodate-only release."
         required: false
-        type: string
-        default: ""
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 env:
-  TCB_RECOVERY_ACK: ${{ inputs.tcb_recovery_ack }}
+  ALLOW_OUTOFDATE: ${{ inputs.allow_outofdate }}
 
 jobs:
   build:
@@ -267,7 +267,7 @@ jobs:
       merod_version: ${{ needs.build.outputs.merod_version }}
       log_verbosity: ${{ inputs.log_verbosity }}
       log_auth_check: ${{ inputs.log_auth_check }}
-      tcb_recovery_ack: ${{ inputs.tcb_recovery_ack }}
+      allow_outofdate: ${{ inputs.allow_outofdate }}
     secrets: inherit
 
   probe-tdx:

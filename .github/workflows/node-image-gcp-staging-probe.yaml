@@ -92,11 +92,11 @@ on:
           - compact
           - debug
         default: compact
-      tcb_recovery_ack:
-        description: "Emergency TCB recovery only: reason for also allowing outofdate in this probe. Leave empty for uptodate only."
+      allow_outofdate:
+        description: "Also accept TCB status outofdate (cloud hosts lag Intel's TCB updates). Turn off for an uptodate-only release."
         required: false
-        type: string
-        default: ""
+        type: boolean
+        default: true
 
   # Also callable, so a workflow that builds an image (node-image-mkosi.yaml)
   # can boot and check it with the same steps. Same inputs; a choice is a string.
@@ -199,11 +199,11 @@ on:
         required: false
         type: string
         default: "compact"
-      tcb_recovery_ack:
-        description: "Emergency TCB recovery only: reason for also allowing outofdate in this probe. Leave empty for uptodate only."
+      allow_outofdate:
+        description: "Also accept TCB status outofdate (cloud hosts lag Intel's TCB updates). Turn off for an uptodate-only release."
         required: false
-        type: string
-        default: ""
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -223,7 +223,7 @@ jobs:
       GCP_ATTESTATION_MEROD_VERSION: ${{ vars.GCP_ATTESTATION_MEROD_VERSION }}
       ITA_API_KEY: ${{ secrets.ITA_API_KEY }}
       CI_LOG_VERBOSITY: ${{ inputs.log_verbosity }}
-      TCB_RECOVERY_ACK: ${{ inputs.tcb_recovery_ack }}
+      ALLOW_OUTOFDATE: ${{ inputs.allow_outofdate }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

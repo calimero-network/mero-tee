@@ -16,11 +16,11 @@ on:
           - compact
           - debug
         default: compact
-      tcb_recovery_ack:
-        description: "Emergency TCB recovery only: reason for also allowing outofdate in this release. Leave empty for a normal release (uptodate only)."
+      allow_outofdate:
+        description: "Also accept TCB status outofdate (cloud hosts lag Intel's TCB updates). Turn off for an uptodate-only release."
         required: false
-        type: string
-        default: ""
+        type: boolean
+        default: true
 
 concurrency:
   group: mero-tee-release-${{ github.ref }}
@@ -45,7 +45,7 @@ env:
   ITA_POLICY_IDS: ${{ vars.ITA_POLICY_IDS }}
   ITA_POLICY_MUST_MATCH: ${{ vars.ITA_POLICY_MUST_MATCH }}
   CI_LOG_VERBOSITY: ${{ github.event_name == 'workflow_dispatch' && inputs.log_verbosity || 'compact' }}
-  TCB_RECOVERY_ACK: ${{ github.event_name == 'workflow_dispatch' && inputs.tcb_recovery_ack || '' }}
+  ALLOW_OUTOFDATE: ${{ github.event_name != 'workflow_dispatch' || inputs.allow_outofdate }}
   # Off master, images are named apart and put in a "-dev" family, so a branch
   # build can neither replace a released image nor be booted by mdma. See
   # scripts/release/mkosi/release-image-name.sh.

@@ -221,8 +221,8 @@ check_policy() {
     (.policy | has("kms_allowed_event_payload") | not) and
     (.policy.kms_allowed_tcb_statuses | index("uptodate") != null) and
     (.policy.node_allowed_tcb_statuses | index("uptodate") != null) and
-    tcb_list_ok(.policy.kms_allowed_tcb_statuses; .tcb_recovery_ack) and
-    tcb_list_ok(.policy.node_allowed_tcb_statuses; .tcb_recovery_ack) and
+    tcb_list_ok(.policy.kms_allowed_tcb_statuses) and
+    tcb_list_ok(.policy.node_allowed_tcb_statuses) and
     (.policy as $p | all(["kms", "node"][] as $role | ["mrtd", "rtmr0", "rtmr1", "rtmr2", "rtmr3"][] as $m
       | $p["\($role)_allowed_\($m)"]; type == "array" and length > 0))
   ' "${file}" >/dev/null || { echo "$(basename "${file}") does not have the expected shape"; exit 1; }

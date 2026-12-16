@@ -33,7 +33,7 @@ set -euo pipefail
 #   VM_ZONE_ROUNDS (2)     passes over VM_ZONE before giving up, 60s apart
 #   VM_PROVISIONING_MODEL  STANDARD (default) or SPOT: GPU capacity is scarce
 #   GATE_PORT (8443), WAIT_TIMEOUT_MINUTES (20), ITA_APPRAISAL_URL,
-#   TCB_RECOVERY_ACK       acknowledges an emergency TCB recovery release (see
+#   ALLOW_OUTOFDATE (true|false)  also accept TCB status outofdate (see
 #                          extract_tdx_policy_candidates.py)
 #   LOGS_ENDPOINT, OBSERVABILITY_TOKEN_FILE  the log-auth check, as for the agent
 #   MODEL_REPO, MODEL_REVISION, MODEL_SHA256  serve this model (see above)
@@ -250,7 +250,7 @@ jq --arg profile "${PROFILE}" --arg shape "${VM_MACHINE_TYPE}" '{
     allowed_rtmr1: .policy.allowed_rtmr1,
     allowed_rtmr2: .policy.allowed_rtmr2,
     allowed_rtmr3: .policy.allowed_rtmr3
-  } + (if .tcb_recovery_ack then {tcb_recovery_ack} else {} end)' "${OUT_DIR}/inference-measurements.json" >"${policy}"
+  }' "${OUT_DIR}/inference-measurements.json" >"${policy}"
 jq -e '[.allowed_tcb_statuses, .allowed_mrtd, .allowed_rtmr0, .allowed_rtmr1, .allowed_rtmr2, .allowed_rtmr3]
   | all(type == "array" and length > 0)' "${policy}" >/dev/null \
   || { echo "::error::the inference policy is incomplete: $(cat "${policy}")"; exit 1; }

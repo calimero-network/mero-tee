@@ -78,14 +78,13 @@ also:
 - **not be a debug TD.** The `TDATTRIBUTES` debug bit leaves the measurements
   unchanged but lets the host read TD memory, so a debug TD is refused whatever
   it measures as.
-- **carry TCB status `UpToDate`.** Measurements are compared exactly, and the
-  baked policy lists `uptodate` only, the same rule every verifier applies. The
-  TCB verdict must also come from Intel collateral at or above the
-  `tcbEvaluationDataNumber` floor core enforces (the KMS uses core's constant).
-  When Intel raises the TCB level, quotes read `OutOfDate` until Google patches
-  the hosts, and a replica restarted in that window is refused. The remedy is an
-  acknowledged emergency release that also allows `outofdate`, and the next
-  normal release drops it (see TCB recovery in the policy management flow).
+- **carry a TCB status in the image's baked policy.** Measurements are compared
+  exactly. The list is `uptodate`, or `uptodate` and `outofdate`, set per
+  release (see TCB strictness in the policy management flow): when Intel raises
+  the TCB level, quotes read `OutOfDate` until the cloud patches the hosts, and
+  a strict list would refuse every replica restarted in that window. `Revoked`
+  is never allowed. The verdict must also come from Intel collateral at or above
+  the `tcbEvaluationDataNumber` floor core enforces (the KMS uses core's constant).
 
 ### The image holds no secrets
 
@@ -135,10 +134,8 @@ Sigstore bundle verifies against `release-node-image-gcp.yaml` on master
 (`scripts/release/kms/verify-node-policy.sh`), and only in the shapes
 `kms.env` carries intact: 96-hex measurements and known non-revoked TCB
 statuses, 1-32 per field (`scripts/release/kms/extract-node-allowlist.sh`,
-asserted again by the `mero-kms` role). The statuses are `uptodate` only,
-or `uptodate` and `outofdate` when the node release carries `tcb_recovery_ack`;
-the extractor passes the acknowledgement on to the role, which refuses a wider
-list without it. Editing the GitHub release is not
+asserted again by the `mero-kms` role). The statuses are `uptodate`, or
+`uptodate` and `outofdate`, and nothing else. Editing the GitHub release is not
 enough to change what an official KMS admits. An agent allowlist (mero-kms
 still accepts one; no release bakes one since the agent image was retired) gets
 the same shape checks (`--check`, and the role) but no signature check. `/challenge` and `/get-key` keep today's protocol:

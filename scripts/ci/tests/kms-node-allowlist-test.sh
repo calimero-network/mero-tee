@@ -67,7 +67,9 @@ expect() {
 expect accepted "a well-formed allowlist" "" 'null'
 expect accepted "several measurements and statuses" allowed_mrtd "[\"${HEX}\", \"${HEX^^}\"]"
 expect accepted "any-case uptodate" allowed_tcb_statuses '["UPTODATE"]'
-expect refused "outofdate without the recovery acknowledgement" allowed_tcb_statuses '["uptodate", "OutOfDate"]'
+expect accepted "uptodate and outofdate" allowed_tcb_statuses '["uptodate", "OutOfDate"]'
+expect refused "outofdate alone" allowed_tcb_statuses '["OutOfDate"]'
+expect refused "another status beside uptodate" allowed_tcb_statuses '["uptodate", "SWHardeningNeeded"]'
 expect refused "a newline that adds a kms.env line" allowed_mrtd "${INJECTED}"
 expect refused "a trailing newline" allowed_rtmr0 "[\"${HEX}\\n\"]"
 expect refused "a comma that adds an entry" allowed_rtmr1 "[\"${HEX},${HEX}\"]"
@@ -81,34 +83,6 @@ expect refused "too many entries" allowed_mrtd "$(jq -n --arg h "${HEX}" '[range
 expect refused "a revoked status" allowed_tcb_statuses '["Revoked"]'
 expect refused "an unknown status" allowed_tcb_statuses '["Anything"]'
 expect refused "a status that adds a kms.env line" allowed_tcb_statuses '["uptodate\nENFORCE_MEASUREMENT_POLICY=false"]'
-
-# A recovery release carries its acknowledgement next to the profiles.
-ack_expect() {
-  local want="$1" name="$2" ack="$3" list="${4:-[\"uptodate\", \"outofdate\"]}" got
-  policy allowed_tcb_statuses "${list}" \
-    | jq --argjson a "${ack}" 'if $a == null then . else .tcb_recovery_ack = $a end' > "${TMP}/policy.json"
-  if bash "${EXTRACT}" "${TMP}/policy.json" locked-read-only "${TMP}/out.json" >/dev/null 2>&1; then
-    got=accepted
-  else
-    got=refused
-  fi
-  report "${want}" "${got}" "${name}"
-}
-ack_expect accepted "outofdate with the recovery acknowledgement" '"TCB recovery"'
-ack_expect refused "outofdate with an empty acknowledgement" '""'
-ack_expect refused "outofdate with a non-string acknowledgement" 'true'
-ack_expect refused "outofdate with no acknowledgement" 'null'
-ack_expect refused "outofdate with a whitespace-only acknowledgement" '"  \t"'
-ack_expect refused "revoked with the acknowledgement" '"TCB recovery"' '["uptodate", "Revoked"]'
-ack_expect refused "another status with the acknowledgement" '"TCB recovery"' '["uptodate", "SWHardeningNeeded"]'
-
-# The acknowledgement travels with the extracted allowlist, so the role can check it.
-ack_expect accepted "outofdate with the acknowledgement, extracted" '"TCB recovery"'
-if [[ "$(jq -r '.tcb_recovery_ack' "${TMP}/out.json")" == "TCB recovery" ]]; then
-  report carried carried "the extracted allowlist carries the acknowledgement"
-else
-  report carried "dropped" "the extracted allowlist carries the acknowledgement"
-fi
 
 # The extracted file is the profile's six fields, values untouched.
 policy "" 'null' > "${TMP}/policy.json"
@@ -141,9 +115,9 @@ check_expect accepted "a well-formed allowlist" "" 'null'
 check_expect refused "a newline that adds a kms.env line" allowed_rtmr3 "${INJECTED}"
 check_expect refused "a comma that adds an entry" allowed_mrtd "[\"${HEX},${HEX}\"]"
 check_expect refused "a missing field" allowed_rtmr2 'null'
-check_expect refused "outofdate without the recovery acknowledgement" allowed_tcb_statuses '["uptodate", "outofdate"]'
-check_expect accepted "outofdate with the recovery acknowledgement" "*" '{"allowed_tcb_statuses": ["uptodate", "outofdate"], "tcb_recovery_ack": "TCB recovery"}'
-check_expect refused "another status with the acknowledgement" "*" '{"allowed_tcb_statuses": ["uptodate", "SWHardeningNeeded"], "tcb_recovery_ack": "TCB recovery"}'
+check_expect accepted "uptodate and outofdate" allowed_tcb_statuses '["uptodate", "outofdate"]'
+check_expect refused "outofdate alone" allowed_tcb_statuses '["outofdate"]'
+check_expect refused "another status beside uptodate" allowed_tcb_statuses '["uptodate", "SWHardeningNeeded"]'
 
 # A policy without its Sigstore bundle never reaches a KMS image.
 mkdir -p "${TMP}/unsigned"
@@ -167,10 +141,9 @@ role_cases=(
   "refused|a comma that adds an entry|node|allowed_rtmr1|[\"${HEX},${HEX}\"]"
   "refused|a status that adds a kms.env line|node|allowed_tcb_statuses|[\"uptodate\\nENFORCE_MEASUREMENT_POLICY=false\"]"
   "refused|a string, not a list|node|allowed_rtmr2|\"${HEX}\""
-  "refused|outofdate without the recovery acknowledgement|node|allowed_tcb_statuses|[\"uptodate\", \"outofdate\"]"
-  "accepted|outofdate with the recovery acknowledgement|node|*|{\"allowed_tcb_statuses\": [\"uptodate\", \"outofdate\"], \"tcb_recovery_ack\": \"TCB recovery\"}"
-  "refused|outofdate with a non-string acknowledgement|node|*|{\"allowed_tcb_statuses\": [\"uptodate\", \"outofdate\"], \"tcb_recovery_ack\": true}"
-  "refused|outofdate with a blank acknowledgement|node|*|{\"allowed_tcb_statuses\": [\"uptodate\", \"outofdate\"], \"tcb_recovery_ack\": \"  \"}"
+  "accepted|uptodate and outofdate|node|allowed_tcb_statuses|[\"uptodate\", \"outofdate\"]"
+  "refused|outofdate alone|node|allowed_tcb_statuses|[\"outofdate\"]"
+  "refused|another status beside uptodate|node|allowed_tcb_statuses|[\"uptodate\", \"SWHardeningNeeded\"]"
   "refused|an agent newline that adds a kms.env line|agent|allowed_rtmr3|${INJECTED}"
   "refused|an agent comma that adds an entry|agent|allowed_mrtd|[\"${HEX},${HEX}\"]"
   "refused|an agent short measurement|agent|allowed_rtmr1|[\"${HEX:1}\"]"
@@ -221,7 +194,7 @@ wanted = {"Read the node allowlist this KMS serves", "Refuse an empty node allow
           "Refuse a node allowlist value kms.env could not carry intact",
           "Read the agent allowlist this KMS serves", "Refuse an empty agent allowlist",
           "Refuse an agent allowlist value kms.env could not carry intact",
-          "Refuse a TCB status list wider than uptodate without the recovery acknowledgement"}
+          "Refuse a TCB status list that is not uptodate, with or without outofdate"}
 kept = [task for task in tasks if task.get("name") in wanted]
 assert len(kept) == len(wanted), "the mero-kms role's allowlist tasks were renamed or removed"
 yaml.safe_dump(kept, open(f"{tmp}/allowlist-tasks.yml", "w"), sort_keys=False)
