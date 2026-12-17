@@ -227,8 +227,9 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   } >> "${GITHUB_STEP_SUMMARY}"
 fi
 
-jq -e '
+jq -e -L "$(dirname "${BASH_SOURCE[0]}")/.." 'include "tcb-policy";
   .role == "node" and
+  all(.profiles[]; tcb_list_ok(.allowed_tcb_statuses)) and
   (.profiles.debug.allowed_tcb_statuses | type == "array" and length > 0 and (index("uptodate") != null)) and
   (.profiles.debug.allowed_mrtd | type == "array" and length > 0) and
   (.profiles.debug.allowed_rtmr0 | type == "array" and length > 0) and

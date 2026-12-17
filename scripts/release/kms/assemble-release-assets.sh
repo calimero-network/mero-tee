@@ -101,7 +101,7 @@ read -r default_binding_hex default_binding_b64 < <(
 policy_registry_source_path="release-probe+node"
 
 for profile in "${profiles[@]}"; do
-  jq -n \
+  jq -n -L "$(dirname "${BASH_SOURCE[0]}")/.." \
     --arg profile "${profile}" \
     --arg tag "${version}" \
     --arg commit "${PREP_TARGET_COMMIT}" \
@@ -115,8 +115,10 @@ for profile in "${profiles[@]}"; do
     --arg default_binding_b64 "${default_binding_b64}" \
     --slurpfile kms "$(kms_measurements "${profile}")" \
     --slurpfile node "${node_policy_file}" \
-    '($kms[0].policy) as $k
+    'include "tcb-policy";
+    ($kms[0].policy) as $k
     | ($node[0].profiles[$profile]) as $n
+    | if tcb_list_ok($k.allowed_tcb_statuses) and tcb_list_ok($n.allowed_tcb_statuses) then . else error("a TCB status list is neither uptodate nor uptodate and outofdate") end
     | {
       schema_version: 1,
       role: "kms",

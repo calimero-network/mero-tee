@@ -79,10 +79,12 @@ also:
   unchanged but lets the host read TD memory, so a debug TD is refused whatever
   it measures as.
 - **carry a TCB status in the image's baked policy.** Measurements are compared
-  exactly; the TCB status is not required to be `UpToDate`. When Intel publishes
-  a new TCB level, quotes read `OutOfDate` until Google patches the hosts. A
-  strict rule would refuse every replica restarted in that window, and one
-  maintenance wave could drain the cluster.
+  exactly. The list is `uptodate`, or `uptodate` and `outofdate`, set per
+  release (see TCB strictness in the policy management flow): when Intel raises
+  the TCB level, quotes read `OutOfDate` until the cloud patches the hosts, and
+  a strict list would refuse every replica restarted in that window. `Revoked`
+  is never allowed. The verdict must also come from Intel collateral at or above
+  the `tcbEvaluationDataNumber` floor core enforces (the KMS uses core's constant).
 
 ### The image holds no secrets
 
@@ -132,7 +134,8 @@ Sigstore bundle verifies against `release-node-image-gcp.yaml` on master
 (`scripts/release/kms/verify-node-policy.sh`), and only in the shapes
 `kms.env` carries intact: 96-hex measurements and known non-revoked TCB
 statuses, 1-32 per field (`scripts/release/kms/extract-node-allowlist.sh`,
-asserted again by the `mero-kms` role). Editing the GitHub release is not
+asserted again by the `mero-kms` role). The statuses are `uptodate`, or
+`uptodate` and `outofdate`, and nothing else. Editing the GitHub release is not
 enough to change what an official KMS admits. An agent allowlist (mero-kms
 still accepts one; no release bakes one since the agent image was retired) gets
 the same shape checks (`--check`, and the role) but no signature check. `/challenge` and `/get-key` keep today's protocol:

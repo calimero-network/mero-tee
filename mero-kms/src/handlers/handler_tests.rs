@@ -50,7 +50,9 @@ fn policy_verification_result(nonce_seed: u8) -> calimero_tee_attestation::Verif
         application_hash_verified: true,
         tcb_status: Some("Mock".to_owned()),
         advisory_ids: Vec::new(),
-        tcb_evaluation_data_number: None,
+        tcb_evaluation_data_number: Some(
+            calimero_tee_attestation::DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER,
+        ),
         quote,
     }
 }
@@ -113,6 +115,42 @@ fn test_policy_rejects_tcb_status() {
         attestation_policy: AttestationPolicy {
             enforce_measurement_policy: true,
             allowed_tcb_statuses: vec!["uptodate".to_owned()],
+            ..AttestationPolicy::default()
+        },
+        ..Config::default()
+    };
+
+    let result = get_key::enforce_attestation_policy(&config, &verification);
+    assert!(matches!(result, Err(ServiceError::TcbStatusRejected(_))));
+}
+
+#[test]
+fn test_policy_rejects_collateral_below_the_evaluation_floor() {
+    let mut verification = policy_verification_result(0x44);
+    verification.tcb_status = Some("UpToDate".to_owned());
+    verification.tcb_evaluation_data_number =
+        Some(calimero_tee_attestation::DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER - 1);
+    let config = Config {
+        attestation_policy: AttestationPolicy {
+            enforce_measurement_policy: true,
+            allowed_tcb_statuses: vec!["uptodate".to_owned()],
+            ..AttestationPolicy::default()
+        },
+        ..Config::default()
+    };
+
+    let result = get_key::enforce_attestation_policy(&config, &verification);
+    assert!(matches!(result, Err(ServiceError::TcbStatusRejected(_))));
+}
+
+#[test]
+fn test_policy_rejects_revoked_even_when_the_allowlist_names_it() {
+    let mut verification = policy_verification_result(0x55);
+    verification.tcb_status = Some("Revoked".to_owned());
+    let config = Config {
+        attestation_policy: AttestationPolicy {
+            enforce_measurement_policy: true,
+            allowed_tcb_statuses: vec!["uptodate".to_owned(), "revoked".to_owned()],
             ..AttestationPolicy::default()
         },
         ..Config::default()

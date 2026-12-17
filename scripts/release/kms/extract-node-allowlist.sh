@@ -17,11 +17,13 @@ set -euo pipefail
 #
 # * measurements (MRTD, RTMR0-3): exactly 96 hex characters each, anchored to
 #   the whole string (`\A`/`\z`): `$` also matches before a trailing newline;
-# * TCB statuses: Intel's names, any case, `Revoked` never;
+# * TCB statuses: Intel's names, any case, `Revoked` never, and exactly `uptodate`
+#   or `uptodate` and `outofdate` (scripts/release/tcb-policy.jq);
 # * every field present, non-empty and at most MAX_ENTRIES long.
 # The mero-kms role asserts the same shapes where kms.env is rendered.
 
 MAX_ENTRIES=32
+TCB_RULE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RULES="every MRTD/RTMR must be 96 hex characters, every TCB status a known non-revoked one, each list 1-${MAX_ENTRIES} long"
 
 well_formed() {
@@ -42,12 +44,21 @@ if [[ "${1:-}" == "--check" ]]; then
     echo "::error::${file} is not a well-formed allowlist: ${RULES}"
     exit 1
   fi
+  if ! jq -e -L "${TCB_RULE_DIR}" 'include "tcb-policy"; tcb_list_ok(.allowed_tcb_statuses)' "${file}" >/dev/null 2>&1; then
+    echo "::error::${file} lists TCB statuses other than uptodate, or uptodate and outofdate"
+    exit 1
+  fi
   exit 0
 fi
 
 src="${1:?usage: extract-node-allowlist.sh <published-mrtds.json> <profile> <out.json>}"
 profile="${2:?profile is required}"
 out="${3:?output path is required}"
+
+if ! jq -e -L "${TCB_RULE_DIR}" --arg p "${profile}" 'include "tcb-policy"; tcb_list_ok(.profiles[$p].allowed_tcb_statuses)' "${src}" >/dev/null 2>&1; then
+  echo "::error::${src} lists TCB statuses for ${profile} other than uptodate, or uptodate and outofdate"
+  exit 1
+fi
 
 jq --arg p "${profile}" '.profiles[$p] | {
     allowed_tcb_statuses, allowed_mrtd,

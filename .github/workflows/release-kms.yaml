@@ -60,6 +60,11 @@ on:
           - compact
           - debug
         default: compact
+      allow_outofdate:
+        description: "Also accept TCB status outofdate (cloud hosts lag Intel's TCB updates). Turn off for an uptodate-only release."
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -71,6 +76,7 @@ concurrency:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   CI_LOG_VERBOSITY: ${{ github.event_name == 'workflow_dispatch' && inputs.log_verbosity || 'compact' }}
+  ALLOW_OUTOFDATE: ${{ github.event_name != 'workflow_dispatch' || inputs.allow_outofdate }}
   BINARY_TARGET: x86_64-unknown-linux-gnu
   PACKER_GCP_PROJECT_ID: ${{ vars.GCP_PACKER_PROJECT_ID }}
   PACKER_GCP_REGION: ${{ vars.GCP_PACKER_REGION }}

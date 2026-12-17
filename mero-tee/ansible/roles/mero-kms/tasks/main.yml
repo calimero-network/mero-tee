@@ -47,6 +47,13 @@
     - { field: allowed_rtmr2, pattern: '[0-9A-Fa-f]{96}\Z', shape: '96 hex characters' }
     - { field: allowed_rtmr3, pattern: '[0-9A-Fa-f]{96}\Z', shape: '96 hex characters' }
 
+# uptodate, or uptodate and outofdate; no other status is ever allowed.
+- name: Refuse a TCB status list that is not uptodate, with or without outofdate
+  assert:
+    that:
+      - (kms_node_policy.allowed_tcb_statuses | map('lower') | unique | sort) in [['uptodate'], ['outofdate', 'uptodate']]
+    fail_msg: "The node allowlist's allowed_tcb_statuses must be [uptodate] or [uptodate, outofdate]."
+
 # The agent entry is matched on its own (see docs/design/private-agents.md), so
 # a quote must match all five of its registers to be released an agent key.
 - name: Read the agent allowlist this KMS serves

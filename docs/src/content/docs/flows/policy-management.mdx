@@ -58,7 +58,8 @@ image is built, so it is covered by the KMS's own measurements.
   bakes in.
 - Each measurement is a validated TDX register value — 48 bytes / 96 hex characters,
   normalized to lowercase without a `0x` prefix. The TCB lists are declared release
-  inputs, not readings (see the [release pipeline](/operate/release-pipeline/)).
+  inputs, not readings (see the [release pipeline](/operate/release-pipeline/)), and
+  one rule covers every verifier (see [TCB strictness](#tcb-strictness)).
 - merod verifies the document's keyless Sigstore signature (`.sig`, `.bundle.json`;
   a Fulcio certificate for the `Release mero-kms` workflow on `refs/heads/master` of
   `calimero-network/mero-tee`) before trusting it. The profile-less
@@ -69,6 +70,24 @@ An empty allowlist means "reject", not "allow anything". At startup, when enforc
 on, the KMS requires a non-empty allowlist for TCB status and for every one of MRTD and
 RTMR0–3 — otherwise it refuses to start. A misconfigured or empty policy fails closed.
 :::
+
+## TCB strictness
+
+Which TCB statuses a release accepts is set per release, by where it runs. The list is
+either `["uptodate"]` or `["uptodate", "outofdate"]`; `Revoked`, every other status and a
+list without `uptodate` are refused by CI and by the KMS, even when a policy names them.
+
+Cloud hosts lag Intel's TCB updates, and Calimero cannot patch them, so the default
+allows `OutOfDate` too. A release that runs on hosts kept current turns it off:
+
+- Dispatch `Release mero-tee`, `Release mero-kms`, the staging probe or `Image (mkosi)`
+  with `allow_outofdate` off. The probes then pass `--no-allow-outofdate` through
+  `ALLOW_OUTOFDATE`, and `--require-observed-allowed` fails a probe host the policy
+  would reject.
+- The KMS image bakes in the node release's list, so a node release's choice carries
+  into the KMS release built from it. Only a new node release changes it.
+- Whatever the list, the KMS refuses a verdict computed on Intel collateral below the
+  `tcbEvaluationDataNumber` floor (20), using core's constant.
 
 ## Profiles and cohort separation
 

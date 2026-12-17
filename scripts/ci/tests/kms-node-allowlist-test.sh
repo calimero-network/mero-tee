@@ -45,7 +45,7 @@ allowlist() {
   jq -n --arg h "${HEX}" --arg f "${field}" --argjson v "${value}" '
     {allowed_tcb_statuses: ["UpToDate"], allowed_mrtd: [$h],
      allowed_rtmr0: [$h], allowed_rtmr1: [$h], allowed_rtmr2: [$h], allowed_rtmr3: [$h]}
-    | if $f == "" then . elif $v == null then del(.[$f]) else .[$f] = $v end'
+    | if $f == "" then . elif $f == "*" then . + $v elif $v == null then del(.[$f]) else .[$f] = $v end'
 }
 
 # A published-mrtds.json whose locked-read-only profile is that allowlist.
@@ -66,7 +66,10 @@ expect() {
 
 expect accepted "a well-formed allowlist" "" 'null'
 expect accepted "several measurements and statuses" allowed_mrtd "[\"${HEX}\", \"${HEX^^}\"]"
-expect accepted "any-case known statuses" allowed_tcb_statuses '["uptodate", "SWHardeningNeeded", "OutOfDate"]'
+expect accepted "any-case uptodate" allowed_tcb_statuses '["UPTODATE"]'
+expect accepted "uptodate and outofdate" allowed_tcb_statuses '["uptodate", "OutOfDate"]'
+expect refused "outofdate alone" allowed_tcb_statuses '["OutOfDate"]'
+expect refused "another status beside uptodate" allowed_tcb_statuses '["uptodate", "SWHardeningNeeded"]'
 expect refused "a newline that adds a kms.env line" allowed_mrtd "${INJECTED}"
 expect refused "a trailing newline" allowed_rtmr0 "[\"${HEX}\\n\"]"
 expect refused "a comma that adds an entry" allowed_rtmr1 "[\"${HEX},${HEX}\"]"
@@ -112,6 +115,9 @@ check_expect accepted "a well-formed allowlist" "" 'null'
 check_expect refused "a newline that adds a kms.env line" allowed_rtmr3 "${INJECTED}"
 check_expect refused "a comma that adds an entry" allowed_mrtd "[\"${HEX},${HEX}\"]"
 check_expect refused "a missing field" allowed_rtmr2 'null'
+check_expect accepted "uptodate and outofdate" allowed_tcb_statuses '["uptodate", "outofdate"]'
+check_expect refused "outofdate alone" allowed_tcb_statuses '["outofdate"]'
+check_expect refused "another status beside uptodate" allowed_tcb_statuses '["uptodate", "SWHardeningNeeded"]'
 
 # A policy without its Sigstore bundle never reaches a KMS image.
 mkdir -p "${TMP}/unsigned"
@@ -135,6 +141,9 @@ role_cases=(
   "refused|a comma that adds an entry|node|allowed_rtmr1|[\"${HEX},${HEX}\"]"
   "refused|a status that adds a kms.env line|node|allowed_tcb_statuses|[\"uptodate\\nENFORCE_MEASUREMENT_POLICY=false\"]"
   "refused|a string, not a list|node|allowed_rtmr2|\"${HEX}\""
+  "accepted|uptodate and outofdate|node|allowed_tcb_statuses|[\"uptodate\", \"outofdate\"]"
+  "refused|outofdate alone|node|allowed_tcb_statuses|[\"outofdate\"]"
+  "refused|another status beside uptodate|node|allowed_tcb_statuses|[\"uptodate\", \"SWHardeningNeeded\"]"
   "refused|an agent newline that adds a kms.env line|agent|allowed_rtmr3|${INJECTED}"
   "refused|an agent comma that adds an entry|agent|allowed_mrtd|[\"${HEX},${HEX}\"]"
   "refused|an agent short measurement|agent|allowed_rtmr1|[\"${HEX:1}\"]"
@@ -184,7 +193,8 @@ tasks = yaml.safe_load(open(f"{repo}/mero-tee/ansible/roles/mero-kms/tasks/main.
 wanted = {"Read the node allowlist this KMS serves", "Refuse an empty node allowlist",
           "Refuse a node allowlist value kms.env could not carry intact",
           "Read the agent allowlist this KMS serves", "Refuse an empty agent allowlist",
-          "Refuse an agent allowlist value kms.env could not carry intact"}
+          "Refuse an agent allowlist value kms.env could not carry intact",
+          "Refuse a TCB status list that is not uptodate, with or without outofdate"}
 kept = [task for task in tasks if task.get("name") in wanted]
 assert len(kept) == len(wanted), "the mero-kms role's allowlist tasks were renamed or removed"
 yaml.safe_dump(kept, open(f"{tmp}/allowlist-tasks.yml", "w"), sort_keys=False)

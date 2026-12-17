@@ -33,7 +33,8 @@ set -euo pipefail
 #   VM_ZONE_ROUNDS (2)     passes over VM_ZONE before giving up, 60s apart
 #   VM_PROVISIONING_MODEL  STANDARD (default) or SPOT: GPU capacity is scarce
 #   GATE_PORT (8443), WAIT_TIMEOUT_MINUTES (20), ITA_APPRAISAL_URL,
-#   INFERENCE_ALLOWED_TCB_STATUSES (uptodate; a declared release input)
+#   ALLOW_OUTOFDATE (true|false)  also accept TCB status outofdate (see
+#                          extract_tdx_policy_candidates.py)
 #   LOGS_ENDPOINT, OBSERVABILITY_TOKEN_FILE  the log-auth check, as for the agent
 #   MODEL_REPO, MODEL_REVISION, MODEL_SHA256  serve this model (see above)
 #   SERVED_MODEL_NAME, ENGINE_ARGS (JSON), MODEL_DISK_GB (200)
@@ -51,7 +52,6 @@ done
 GATE_PORT="${GATE_PORT:-8443}"
 WAIT_TIMEOUT_MINUTES="${WAIT_TIMEOUT_MINUTES:-20}"
 ITA_APPRAISAL_URL="${ITA_APPRAISAL_URL:-https://api.trustauthority.intel.com/appraisal/v2/attest}"
-INFERENCE_ALLOWED_TCB_STATUSES="${INFERENCE_ALLOWED_TCB_STATUSES:-uptodate}"
 VM_PROVISIONING_MODEL="${VM_PROVISIONING_MODEL:-STANDARD}"
 case "${VM_PROVISIONING_MODEL}" in
   STANDARD) provisioning=() ;;
@@ -229,7 +229,7 @@ python3 "${repo_root}/scripts/attestation/shared/extract_tdx_policy_candidates.p
   --attest-response "${OUT_DIR}/inference-attest.json" \
   --output-json "${OUT_DIR}/inference-measurements.json" \
   --allow-missing-tcb \
-  --keep-outofdate
+  --require-observed-allowed
 
 if [[ -n "${MODEL_REPO:-}" ]]; then
   echo "Served ${MODEL_REPO}@${MODEL_REVISION}; no allowlist from a VM with a model"
@@ -238,13 +238,13 @@ fi
 
 # allowed_rtmr3 is the base: RTMR3 after the image event, before any model's.
 policy="${OUT_DIR}/inference-attestation-policy.${PROFILE}.json"
-jq --arg profile "${PROFILE}" --arg tcb "${INFERENCE_ALLOWED_TCB_STATUSES}" --arg shape "${VM_MACHINE_TYPE}" '{
+jq --arg profile "${PROFILE}" --arg shape "${VM_MACHINE_TYPE}" '{
     schema_version: 1,
     role: "inference",
     profile: $profile,
     machine_type: $shape,
     rtmr3_extends: "calimero-inference-config-v1",
-    allowed_tcb_statuses: ($tcb | split(",") | map(select(length > 0))),
+    allowed_tcb_statuses: .policy.allowed_tcb_statuses,
     allowed_mrtd: .policy.allowed_mrtd,
     allowed_rtmr0: .policy.allowed_rtmr0,
     allowed_rtmr1: .policy.allowed_rtmr1,
