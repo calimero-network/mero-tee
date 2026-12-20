@@ -1,9 +1,9 @@
 {
   "merod": {
-    "version": "1.0.0-rc.46",
+    "version": "1.0.0-rc.47",
     "sha256": {
-      "merod_x86_64-unknown-linux-gnu.tar.gz": "9c5b5d03e634252bb332d1c721d3dc3428b0dfd7a04072126fff50b0380b5cd8",
-      "meroctl_x86_64-unknown-linux-gnu.tar.gz": "6139df9f260b910a59aae59051eac21afbf78a4b85b505eae789e6e247c4e2ad"
+      "merod_x86_64-unknown-linux-gnu.tar.gz": "6f9f77fa822d6413acf90bc6aee5eaab6760ae5af08cbc964a30e6dd679bbab9",
+      "meroctl_x86_64-unknown-linux-gnu.tar.gz": "fa3c67c013c9cd463711265d74d06157428804e6586b203a5528c3c335f33e3a"
     }
   },
   "traefik": {
