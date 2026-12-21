@@ -250,7 +250,7 @@ second=""
 second_ip=""
 for attempt in $(seq 1 "${MAX_JOINER_ATTEMPTS}"); do
   candidate="${PROBE_NAME}-b${attempt}"
-  start_replica "${candidate}" "kms-peers=http://${first_internal}:${KMS_PORT}"
+  start_replica "${candidate}" "kms-peers=http://${first_internal}:${KMS_PORT},kms-replicas=1"
   candidate_ip="$(vm_ip "${candidate}" 'accessConfigs[0].natIP')"
   wait_for_health "${candidate_ip}"
   measure joiner "${candidate_ip}" false

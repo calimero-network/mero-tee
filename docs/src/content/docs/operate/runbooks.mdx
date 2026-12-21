@@ -59,7 +59,8 @@ has the rationale.
 3. **Start the other four replicas** in the remaining zones and regions (five in
    total, three zones, at least two regions), each with `kms-peers` set to the
    base URLs of the replicas already ready, e.g.
-   `kms-peers=http://10.0.0.5:8080`. Each one asks a peer for a nonce, sends its
+   `kms-peers=http://10.0.0.5:8080`, and `kms-replicas` set to the cluster size
+   (`5`, the same on every replica). Each one asks a peer for a nonce, sends its
    own quote, and receives the root sealed to a one-time key once the peer has
    checked that the quote carries **exactly its own** MRTD and RTMR0–3 and is not
    a debug TD. The joiner checks the giver the same way. Wait for
@@ -88,7 +89,7 @@ image probe. `ACCEPT_MOCK_ATTESTATION` is inert in the production build.
 
 <Aside type="caution">
 Metadata is untrusted and every key read is validated by `kms-init`:
-`kms-bootstrap`, `kms-peers`, and the optional observability keys
+`kms-bootstrap`, `kms-peers`, `kms-replicas`, and the optional observability keys
 (`logs-endpoint`, `metrics-endpoint`, `observability-token`). A wrong peer
 address only fails a join; a wrong endpoint only sends the replica's logs,
 which hold no key material, somewhere else. Anything that decides what the KMS releases keys to — the node allowlist,

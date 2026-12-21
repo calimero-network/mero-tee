@@ -34,7 +34,7 @@
 //! | `MERO_KMS_BOOTSTRAP` | `bool` | `false` | Generate the cluster's root instead of joining. Set on exactly one replica, once |
 //! | `MERO_KMS_PEERS` | `CSV` | *(empty)* | Base URLs of replicas to join from. Untrusted: a wrong one only fails a join. Required unless `MERO_KMS_BOOTSTRAP=true` |
 //! | `MERO_KMS_JOIN_RETRY_SECS` | `u64` | `10` | Pause between rounds of join attempts (and of counter syncs) |
-//! | `MERO_KMS_REPLICAS` | `usize` | `1` | Replicas in the cluster; a rollback counter needs a majority of them. Bake it into `kms.env`. More than 1 needs `MERO_KMS_PEERS` (the other replicas) on every replica |
+//! | `MERO_KMS_REPLICAS` | `usize` | `1` | Replicas in the cluster; a rollback counter needs a majority of them. `kms-init` sets it from `kms-replicas` metadata. More than 1 needs `MERO_KMS_PEERS` (the other replicas) on every replica |
 
 pub mod env;
 
