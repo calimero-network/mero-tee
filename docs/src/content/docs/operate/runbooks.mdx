@@ -683,6 +683,27 @@ no copy of an old node disk can ever be opened again. The KMS image itself stays
 published with the release (its measurements are what anyone auditing the
 release checks against); retiring a cluster deletes only the running VMs.
 
+## Retire a firmware pair
+
+Each release lists at most three firmware pairs, the newest first (see [Firmware pairs](/operate/release-pipeline/#firmware-pairs)).
+There is nothing to edit: a pair that is no longer measured ages out.
+Each new release that measures different firmware pushes the oldest pair out of its list, node and KMS alike.
+
+To stop admitting a pair sooner:
+
+1. Cut a release.
+   Its fresh pair comes first and the three-pair cap drops the oldest.
+   Releases that measure the same firmware as before do not change the list.
+2. Deploy that release's KMS cluster and nodes ([Upgrade to a new release](#upgrade-to-a-new-release)).
+   Old releases keep their own lists, so nodes still on them keep working until they are replaced.
+
+Pairs are carried by copy into each new release's list.
+Deleting an old release does not remove a pair that a newer release already lists.
+
+When a carry step fails, a release in the walk has no verifiable bundle or a malformed pair.
+Fix or delete that release first.
+The release run will not skip it.
+
 ## Post-release e2e
 
 After a **Release mero-tee** run completes, `post-release-mero-tee-node-e2e.yaml`
