@@ -74,6 +74,14 @@ report "$(hex 15)" "$(jq -r '.policy.node_allowed_rtmr0 | join("/")' "${policy_f
 assemble "a carried pair equal to the fresh one" accepted "${UP}" "${UP}" \
   "jq -n --arg b \"\$(jq -r '.policy.allowed_mrtd[0]' probe-artifacts/kms-probe-${VERSION}-locked-read-only/kms-measurements.json)\" '[{mrtd: \$b, rtmr0: \$b}]' > probe-artifacts/kms-probe-${VERSION}-locked-read-only/peer-allowed-firmware.json"
 report 1 "$(jq '.policy.kms_allowed_firmware | length' "${TMP}/a_carried_pair_equal_to_the_fresh_one/release-assets/kms-attestation-policy.locked-read-only.json")" "a carried pair equal to the fresh one is listed once"
+# Three carried pairs, the fresh pair among them or not: the list keeps three, fresh first.
+PEERS="probe-artifacts/kms-probe-${VERSION}-locked-read-only/peer-allowed-firmware.json"
+peers_of() { jq -nc --arg a "$(hex "$1")" --arg b "$(hex "$2")" --arg c "$(hex "$3")" '[$a, $b, $c] | map({mrtd: ., rtmr0: .})'; }
+mrtds_of() { jq -r '.policy.kms_allowed_firmware | map(.mrtd) | join("/")' "${TMP}/$1/release-assets/kms-attestation-policy.locked-read-only.json"; }
+assemble "three carried pairs beside a new one" accepted "${UP}" "${UP}" "echo '$(peers_of 96 97 98)' > ${PEERS}"
+report "$(hex 13)/$(hex 96)/$(hex 97)" "$(mrtds_of three_carried_pairs_beside_a_new_one)" "a new pair and three carried: three are kept, fresh first"
+assemble "three carried pairs led by the fresh one" accepted "${UP}" "${UP}" "echo '$(peers_of 13 97 98)' > ${PEERS}"
+report "$(hex 13)/$(hex 97)/$(hex 98)" "$(mrtds_of three_carried_pairs_led_by_the_fresh_one)" "fresh equal to the newest carried pair: three are kept"
 assemble "no carried pairs" accepted "${UP}" "${UP}" "echo '[]' > probe-artifacts/kms-probe-${VERSION}-debug/peer-allowed-firmware.json"
 report 1 "$(jq '.policy.kms_allowed_firmware | length' "${TMP}/no_carried_pairs/release-assets/kms-attestation-policy.debug.json")" "no carried pairs leaves the fresh pair"
 assemble "a missing carried-pairs file" refused "${UP}" "${UP}" "rm probe-artifacts/kms-probe-${VERSION}-debug/peer-allowed-firmware.json"

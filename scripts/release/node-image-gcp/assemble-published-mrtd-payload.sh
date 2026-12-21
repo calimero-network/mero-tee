@@ -176,7 +176,7 @@ collect_profile_pairs() {
   bash "${script_dir}/../collect-firmware-pairs.sh" \
     --fresh "artifacts/fresh-firmware-${profile}.json" \
     --tag-prefix mero-tee-v --exclude-tag "mero-tee-v${release_tag}" \
-    --asset published-mrtds.json --workflow release-node-image-gcp.yaml \
+    --asset published-mrtds.json --workflow release-node-image-gcp.yaml --role node \
     --pairs ".profiles[\"${profile}\"].allowed_firmware" \
     --legacy-mrtd ".profiles[\"${profile}\"].allowed_mrtd[0]" \
     --legacy-rtmr0 ".profiles[\"${profile}\"].allowed_rtmr0[0]" \

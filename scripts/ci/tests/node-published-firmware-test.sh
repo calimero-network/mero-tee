@@ -49,7 +49,7 @@ report() {
 hex() { python3 -c 'import sys; print(("%02x" % int(sys.argv[1])) * 48)' "$1"; }
 
 # Earlier release 9.9.8: MRTD 1 and RTMR0 2 per profile, legacy lists only.
-jq -n --arg m "$(hex 1)" --arg r "$(hex 2)" '{profiles: (["debug", "debug-read-only", "locked-read-only"] | map({(.): {allowed_mrtd: [$m], allowed_rtmr0: [$r]}}) | add)}' \
+jq -n --arg m "$(hex 1)" --arg r "$(hex 2)" '{tag: "9.9.8", role: "node", profiles: (["debug", "debug-read-only", "locked-read-only"] | map({(.): {allowed_mrtd: [$m], allowed_rtmr0: [$r]}}) | add)}' \
   > "${FAKE}/mero-tee-v9.9.8/published-mrtds.json"
 echo bundle > "${FAKE}/mero-tee-v9.9.8/published-mrtds.json.bundle.json"
 

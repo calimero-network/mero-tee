@@ -55,14 +55,14 @@ pairs() { local a=(); for n in "$@"; do a+=("$(pair "$n" "$((n + 100))")"); done
 asset_pairs() {
   local tag="$1"; shift
   mkdir -p "${FAKE}/${tag}"
-  pairs "$@" | jq '{profiles: {"locked-read-only": {allowed_firmware: .}}}' > "${FAKE}/${tag}/published-mrtds.json"
+  pairs "$@" | jq --arg t "${tag#mero-*-v}" '{tag: $t, role: "node", profiles: {"locked-read-only": {allowed_firmware: .}}}' > "${FAKE}/${tag}/published-mrtds.json"
   echo valid > "${FAKE}/${tag}/published-mrtds.json.bundle.json"
 }
 # asset_legacy <tag> <n>: an older asset with one allowed_mrtd and allowed_rtmr0.
 asset_legacy() {
   mkdir -p "${FAKE}/$1"
-  jq -n --arg m "$(hex "$2")" --arg r "$(hex "$(($2 + 100))")" \
-    '{profiles: {"locked-read-only": {allowed_mrtd: [$m], allowed_rtmr0: [$r]}}}' > "${FAKE}/$1/published-mrtds.json"
+  jq -n --arg t "${1#mero-*-v}" --arg m "$(hex "$2")" --arg r "$(hex "$(($2 + 100))")" \
+    '{tag: $t, role: "node", profiles: {"locked-read-only": {allowed_mrtd: [$m], allowed_rtmr0: [$r]}}}' > "${FAKE}/$1/published-mrtds.json"
   echo valid > "${FAKE}/$1/published-mrtds.json.bundle.json"
 }
 # releases <tag>...: newest first; a tag ending in :draft is a draft.
@@ -76,7 +76,7 @@ collect() {
   local fresh_n=("$@")
   if [[ ${#fresh_n[@]} -eq 0 ]]; then echo '[]' > "${TMP}/fresh.json"; else pairs "${fresh_n[@]}" > "${TMP}/fresh.json"; fi
   bash "${COLLECT}" --fresh "${TMP}/fresh.json" --tag-prefix mero-tee-v --asset published-mrtds.json \
-    --workflow release-node-image-gcp.yaml \
+    --workflow release-node-image-gcp.yaml --role node \
     --pairs '.profiles["locked-read-only"].allowed_firmware' \
     --legacy-mrtd '.profiles["locked-read-only"].allowed_mrtd[0]' \
     --legacy-rtmr0 '.profiles["locked-read-only"].allowed_rtmr0[0]' "${EXTRA[@]}" 2> "${TMP}/stderr"
@@ -129,7 +129,7 @@ expect_pairs "an empty fresh list carries earlier pairs" "" 5 6
 # Upper-case hex is normalised.
 reset
 mkdir -p "${FAKE}/mero-tee-v2.3.1"
-pairs 7 | jq '.[0].mrtd |= ascii_upcase | {profiles: {"locked-read-only": {allowed_firmware: .}}}' > "${FAKE}/mero-tee-v2.3.1/published-mrtds.json"
+pairs 7 | jq '.[0].mrtd |= ascii_upcase | {tag: "2.3.1", role: "node", profiles: {"locked-read-only": {allowed_firmware: .}}}' > "${FAKE}/mero-tee-v2.3.1/published-mrtds.json"
 echo valid > "${FAKE}/mero-tee-v2.3.1/published-mrtds.json.bundle.json"
 releases mero-tee-v2.3.1
 expect_pairs "upper-case hex is lower-cased" 1 1 7
@@ -177,6 +177,39 @@ releases mero-tee-v2.3.2 mero-tee-v2.3.1
 expect_fail "a release whose bundle fails verification stops the run" 1
 report present "$(grep -c "mero-tee-v2.3.2" "${TMP}/stderr" | sed 's/^[1-9][0-9]*$/present/')" "the failure names the release"
 
+# A signed asset from another release, or another role or profile, is not this release's.
+reset
+asset_pairs mero-tee-v2.3.1 2
+jq '.tag = "2.3.9"' "${FAKE}/mero-tee-v2.3.1/published-mrtds.json" > "${TMP}/x" && mv "${TMP}/x" "${FAKE}/mero-tee-v2.3.1/published-mrtds.json"
+releases mero-tee-v2.3.1
+expect_fail "an asset whose tag is another release's stops the run" 1
+report present "$(grep -c "mero-tee-v2.3.1" "${TMP}/stderr" | sed 's/^[1-9][0-9]*$/present/')" "the mismatch names the release"
+
+reset
+asset_pairs mero-tee-v2.3.1 2
+jq '.role = "kms"' "${FAKE}/mero-tee-v2.3.1/published-mrtds.json" > "${TMP}/x" && mv "${TMP}/x" "${FAKE}/mero-tee-v2.3.1/published-mrtds.json"
+releases mero-tee-v2.3.1
+expect_fail "an asset of another role stops the run" 1
+
+reset
+asset_pairs mero-tee-v2.3.1 2
+jq 'del(.role)' "${FAKE}/mero-tee-v2.3.1/published-mrtds.json" > "${TMP}/x" && mv "${TMP}/x" "${FAKE}/mero-tee-v2.3.1/published-mrtds.json"
+releases mero-tee-v2.3.1
+expect_fail "an asset with no role stops the run" 1
+
+reset
+mkdir -p "${FAKE}/mero-kms-v2.3.1"
+pairs 2 | jq '{tag: "2.3.1", role: "kms", profile: "debug", policy: {kms_allowed_firmware: .}}' > "${FAKE}/mero-kms-v2.3.1/kms-attestation-policy.locked-read-only.json"
+echo valid > "${FAKE}/mero-kms-v2.3.1/kms-attestation-policy.locked-read-only.json.bundle.json"
+releases mero-kms-v2.3.1
+echo '[]' > "${TMP}/fresh.json"
+kms_collect() {
+  bash "${COLLECT}" --fresh "${TMP}/fresh.json" --tag-prefix mero-kms-v --asset kms-attestation-policy.locked-read-only.json \
+    --workflow release-kms.yaml --role kms --profile "$1" --pairs '.policy.kms_allowed_firmware' 2>/dev/null
+}
+report refused "$(kms_collect locked-read-only >/dev/null && echo accepted || echo refused)" "a KMS policy of another profile stops the run"
+report accepted "$(kms_collect debug >/dev/null && echo accepted || echo refused)" "a KMS policy of the profile asked for is read"
+
 reset
 asset_pairs mero-tee-v2.3.1 2; rm "${FAKE}/mero-tee-v2.3.1/published-mrtds.json.bundle.json"
 releases mero-tee-v2.3.1
@@ -213,7 +246,7 @@ releases mero-tee-v2.3.1
 expect_fail "more than 32 pairs stops the run" 1
 
 reset
-mkdir -p "${FAKE}/mero-tee-v2.3.1"; echo '{"profiles": {"locked-read-only": {}}}' > "${FAKE}/mero-tee-v2.3.1/published-mrtds.json"; echo valid > "${FAKE}/mero-tee-v2.3.1/published-mrtds.json.bundle.json"
+mkdir -p "${FAKE}/mero-tee-v2.3.1"; echo '{"tag": "2.3.1", "role": "node", "profiles": {"locked-read-only": {}}}' > "${FAKE}/mero-tee-v2.3.1/published-mrtds.json"; echo valid > "${FAKE}/mero-tee-v2.3.1/published-mrtds.json.bundle.json"
 releases mero-tee-v2.3.1
 expect_fail "a release with neither pairs nor legacy values stops the run" 1
 

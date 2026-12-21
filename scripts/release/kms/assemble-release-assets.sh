@@ -125,7 +125,7 @@ for profile in "${profiles[@]}"; do
     'include "tcb-policy"; include "firmware-pairs";
     ($kms[0].policy) as $k
     | ($node[0].profiles[$profile]) as $n
-    | ([{mrtd: $k.allowed_mrtd[0], rtmr0: $k.allowed_rtmr0[0]}] + $peers[0] | pairs_lowered | distinct_in_order | firmware_pairs_lower) as $kp
+    | (([{mrtd: $k.allowed_mrtd[0], rtmr0: $k.allowed_rtmr0[0]}] + $peers[0] | pairs_lowered | distinct_in_order)[:3] | firmware_pairs_lower) as $kp
     | ($n.allowed_firmware | firmware_pairs_lower) as $np
     | if tcb_list_ok($k.allowed_tcb_statuses) and tcb_list_ok($n.allowed_tcb_statuses) then . else error("a TCB status list is neither uptodate nor uptodate and outofdate") end
     | {

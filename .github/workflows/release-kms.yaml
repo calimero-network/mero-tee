@@ -427,7 +427,7 @@ jobs:
 
       # The KMS firmware pairs of earlier signed releases, baked into this image
       # as PEER_ALLOWED_FIRMWARE so a replica on that firmware can still join.
-      # Two, not three: release-metadata adds this release's own pair.
+      # release-metadata lists this release's own pair first and keeps three.
       - name: Carry the KMS firmware pairs of earlier releases
         env:
           GH_TOKEN: ${{ github.token }}
@@ -435,9 +435,10 @@ jobs:
           set -euo pipefail
           mkdir -p probe
           echo '[]' > "${RUNNER_TEMP}/no-pairs.json"
-          bash scripts/release/collect-firmware-pairs.sh --fresh "${RUNNER_TEMP}/no-pairs.json" --max 2 \
+          bash scripts/release/collect-firmware-pairs.sh --fresh "${RUNNER_TEMP}/no-pairs.json" --max 3 \
             --tag-prefix mero-kms-v --exclude-tag "mero-kms-v${VERSION}" \
             --asset "kms-attestation-policy.${PROFILE}.json" --workflow release-kms.yaml \
+            --role kms --profile "${PROFILE}" \
             --pairs '.policy.kms_allowed_firmware' \
             --legacy-mrtd '.policy.kms_allowed_mrtd[0]' --legacy-rtmr0 '.policy.kms_allowed_rtmr0[0]' \
             > probe/peer-allowed-firmware.json

@@ -348,7 +348,8 @@ How a release gets its list:
   `kms_allowed_firmware` is the KMS probe's fresh pair, then the pairs carried from earlier KMS releases.
 - The KMS image is built before its fresh pair is measured, so it bakes only the carried pairs as `PEER_ALLOWED_FIRMWARE`.
   A joining replica must have the same five measurements as the bootstrap, or the same RTMR1–3 and a pair in that list.
-  Two slots carry over, so the published list is the fresh pair plus those two.
+  Up to three pairs carry over, and the published list is the fresh pair followed by them, cut to three.
+  When the firmware has not changed, the fresh pair equals the newest carried one and the list keeps three.
 
 The carry fails closed.
 A release that has the asset but no bundle, whose bundle does not verify, or that lists a malformed pair stops the release run.

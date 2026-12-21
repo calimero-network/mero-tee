@@ -10,7 +10,7 @@ set -euo pipefail
 # Usage: collect-firmware-pairs.sh --fresh <pairs.json> --tag-prefix <prefix>
 #          --asset <name> --workflow <workflow file> --pairs <jq path>
 #          [--legacy-mrtd <jq path> --legacy-rtmr0 <jq path>]
-#          [--exclude-tag <tag>] [--max <n>]
+#          [--exclude-tag <tag>] [--max <n>] [--role <role> [--profile <profile>]]
 #
 #   --fresh        JSON array of this release's pairs, [] when it has none yet
 #   --tag-prefix   releases to walk, e.g. mero-tee-v or mero-kms-v
@@ -20,6 +20,10 @@ set -euo pipefail
 #   --legacy-*     jq paths of the single MRTD and RTMR0 an older release of the
 #                  asset carries in place of the pair list
 #   --exclude-tag  a release to skip, normally the one being built
+#   --role, --profile
+#                  what the asset must say it is: its `.tag` must be the release's
+#                  tag without the prefix, and `.role` and `.profile` as given, so
+#                  a signed asset copied onto another release is not carried
 # Env: GITHUB_REPOSITORY (default calimero-network/mero-tee), `gh` credentials.
 # Output: the JSON array of pairs on stdout.
 #
@@ -34,7 +38,7 @@ MAX_RELEASES=20 # releases of the prefix examined
 OIDC_ISSUER="https://token.actions.githubusercontent.com"
 repo="${GITHUB_REPOSITORY:-calimero-network/mero-tee}"
 
-fresh_file="" tag_prefix="" asset="" workflow="" pairs_path="" legacy_mrtd="" legacy_rtmr0="" exclude_tag=""
+fresh_file="" tag_prefix="" asset="" workflow="" pairs_path="" legacy_mrtd="" legacy_rtmr0="" exclude_tag="" role="" profile=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --fresh) fresh_file="${2:?}" ;;
@@ -46,6 +50,8 @@ while [[ $# -gt 0 ]]; do
     --legacy-rtmr0) legacy_rtmr0="${2:?}" ;;
     --exclude-tag) exclude_tag="${2:?}" ;;
     --max) MAX_PAIRS="${2:?}" ;;
+    --role) role="${2:?}" ;;
+    --profile) profile="${2:?}" ;;
     *) echo "::error::unknown argument $1" >&2; exit 2 ;;
   esac
   shift 2
@@ -108,6 +114,11 @@ while read -r tag; do
     --certificate-identity-regexp "${identity}" \
     --certificate-oidc-issuer "${OIDC_ISSUER}" "${dir}/${asset}" >/dev/null 2>&1; then
     echo "::error::${tag}: ${asset} does not verify against ${workflow} on master; refusing to carry its pairs" >&2
+    exit 1
+  fi
+  if ! jq -e --arg t "${tag#"${tag_prefix}"}" --arg r "${role}" --arg p "${profile}" \
+    '.tag == $t and ($r == "" or .role == $r) and ($p == "" or .profile == $p)' "${dir}/${asset}" >/dev/null 2>&1; then
+    echo "::error::${tag}: ${asset} is not this release's ${role:-asset} (tag ${tag#"${tag_prefix}"}${profile:+, profile ${profile}}); refusing to carry its pairs" >&2
     exit 1
   fi
   if ! found="$(asset_pairs "${dir}/${asset}" 2>/dev/null)"; then
