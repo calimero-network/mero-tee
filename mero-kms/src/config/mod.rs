@@ -293,18 +293,19 @@ fn entry_from_env(role: Role, env_prefix: &str) -> EyreResult<PolicyEntry> {
 /// it is refused even with enforcement off so a debug image cannot hide it.
 fn optional_entry_from_env(role: Role, env_prefix: &str) -> EyreResult<Option<PolicyEntry>> {
     let entry = entry_from_env(role, env_prefix)?;
-    let mut missing: Vec<String> = Vec::new();
-    if entry.allowed_firmware.is_empty() {
-        missing.push(format!("{env_prefix}ALLOWED_FIRMWARE"));
-    }
-    missing.extend(
+    let mut checked = vec![("FIRMWARE", entry.allowed_firmware.is_empty())];
+    checked.extend(
         entry
             .rtmr_fields()
             .iter()
-            .filter(|(_, list)| list.is_empty())
-            .map(|(label, _)| format!("{env_prefix}ALLOWED_{label}")),
+            .map(|(label, list)| (*label, list.is_empty())),
     );
-    if missing.len() == 4 {
+    let missing: Vec<String> = checked
+        .iter()
+        .filter(|(_, empty)| *empty)
+        .map(|(label, _)| format!("{env_prefix}ALLOWED_{label}"))
+        .collect();
+    if missing.len() == checked.len() {
         return Ok(None);
     }
     if !missing.is_empty() {
