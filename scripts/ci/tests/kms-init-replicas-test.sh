@@ -6,6 +6,7 @@
 #   * 1 to 15 with kms-peers -> written to cluster.env, leading zeros dropped
 #   * a lone bootstrap replica without the key -> MERO_KMS_REPLICAS=1
 #   * kms-peers without the key -> the boot stops
+#   * more than 1 without kms-peers -> the boot stops
 #   * anything but an integer 1 to 15 -> the boot stops
 #
 # Usage: scripts/ci/tests/kms-init-replicas-test.sh
@@ -82,6 +83,8 @@ refused sixteen "$PEERS" kms-replicas=16
 refused long "$PEERS" kms-replicas=005
 refused decimal "$PEERS" kms-replicas=2.5
 refused list "$PEERS" kms-replicas=3,5
+refused interior-space "$PEERS" "kms-replicas=1 2"
+refused no-peers kms-bootstrap=true kms-replicas=3
 refused lone-invalid kms-bootstrap=true kms-replicas=99
 
 echo "ok   kms-init writes MERO_KMS_REPLICAS from kms-replicas and refuses a missing or invalid value"
