@@ -31,7 +31,6 @@ set -euo pipefail
 
 MAX_PAIRS=3 # distinct pairs, fresh included
 MAX_RELEASES=20 # releases of the prefix examined
-MAX_LIST=32 # pairs one list may hold
 OIDC_ISSUER="https://token.actions.githubusercontent.com"
 repo="${GITHUB_REPOSITORY:-calimero-network/mero-tee}"
 
@@ -60,20 +59,11 @@ if [[ -n "${legacy_mrtd}${legacy_rtmr0}" && ( -z "${legacy_mrtd}" || -z "${legac
   exit 2
 fi
 
-# Lower-cases and checks a pair list of min..MAX_LIST pairs, or fails.
-# \A..\z: `$` would also match before a trailing newline.
-# shellcheck disable=SC2016 # jq program, not shell
-NORM='
-  def hex: type == "string" and test("\\A[0-9A-Fa-f]{96}\\z");
-  def norm($min):
-    if type == "array" and length >= $min and length <= '"${MAX_LIST}"'
-       and all(.[]; type == "object" and (.mrtd | hex) and (.rtmr0 | hex))
-    then map({mrtd: (.mrtd | ascii_downcase), rtmr0: (.rtmr0 | ascii_downcase)})
-    else error("not a list of valid firmware pairs") end;
-'
+RULES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+jqp() { jq -L "${RULES_DIR}" "$@"; }
 
-if ! acc="$(jq -ce "${NORM}"' norm(0)' "${fresh_file}" 2>/dev/null)"; then
-  echo "::error::${fresh_file} is not a list of firmware pairs (96 hex characters each, at most ${MAX_LIST})" >&2
+if ! acc="$(jqp -ce 'include "firmware-pairs"; if . == [] then . else firmware_pairs_lower end' "${fresh_file}" 2>/dev/null)"; then
+  echo "::error::${fresh_file} is not a list of firmware pairs (96 hex characters each, at most 32)" >&2
   exit 1
 fi
 
@@ -90,7 +80,8 @@ asset_pairs() {
   if [[ -n "${legacy_mrtd}" ]]; then
     legacy="[{mrtd: (${legacy_mrtd}), rtmr0: (${legacy_rtmr0})}]"
   fi
-  jq -ce "${NORM}"' ('"${pairs_path}"') as $p | (if $p != null then $p else '"${legacy}"' end) | norm(1)' "${file}"
+  # shellcheck disable=SC2016 # jq program, not shell
+  jqp -ce 'include "firmware-pairs"; ('"${pairs_path}"') as $p | (if $p != null then $p else '"${legacy}"' end) | firmware_pairs_lower' "${file}"
 }
 
 work="$(mktemp -d)"

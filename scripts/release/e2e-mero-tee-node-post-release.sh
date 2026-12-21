@@ -305,14 +305,31 @@ for key in keys:
         raise SystemExit(f"[mero-tee-node-e2e] ERROR: missing node probe values for {profile}.{key}")
     if not published_values:
         raise SystemExit(f"[mero-tee-node-e2e] ERROR: missing published node policy values for {profile}.{key}")
-    if probe_values != published_values:
+    # The published MRTD and RTMR0 lists also carry the firmware of earlier releases.
+    carried = key in ("allowed_mrtd", "allowed_rtmr0")
+    if (carried and not probe_values <= published_values) or (not carried and probe_values != published_values):
         raise SystemExit(
             f"[mero-tee-node-e2e] ERROR: node probe measurements do not exactly match published policy "
             f"for profile={profile} key={key}\n"
             f"  probe:     {sorted(probe_values)}\n"
             f"  published: {sorted(published_values)}"
         )
-print(f"[mero-tee-node-e2e] OK: probed node measurements exactly match published policy for profile={profile}")
+published_pairs = {
+    (normalize([p.get("mrtd", "")])[0], normalize([p.get("rtmr0", "")])[0])
+    for p in published_profile.get("allowed_firmware", [])
+}
+probe_pairs = {
+    (m, r)
+    for m in normalize(probe_policy.get("allowed_mrtd", []))
+    for r in normalize(probe_policy.get("allowed_rtmr0", []))
+}
+if not published_pairs or not probe_pairs <= published_pairs:
+    raise SystemExit(
+        f"[mero-tee-node-e2e] ERROR: probe firmware pair is not in published allowed_firmware for profile={profile}\n"
+        f"  probe:     {sorted(probe_pairs)}\n"
+        f"  published: {sorted(published_pairs)}"
+    )
+print(f"[mero-tee-node-e2e] OK: probed node measurements match published policy (firmware pair carried) for profile={profile}")
 PY
 
   python3 scripts/ci/probes/assert_node_anti_fake.py \

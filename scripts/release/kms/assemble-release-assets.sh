@@ -10,6 +10,8 @@ set -euo pipefail
 #                                                        ITA-verified KMS measurements
 #                                                        (scripts/release/kms/run-cluster-probe.sh)
 #   probe-artifacts/kms-probe-<ver>-<profile>/image.json the GCP image the probe booted
+#   probe-artifacts/kms-probe-<ver>-<profile>/peer-allowed-firmware.json
+#                                                        the carried KMS pairs baked into the image
 #   node-policy/published-mrtds.json                     node allowlists (mero-tee-v<ver>)
 # Inputs (env): GH_REPOSITORY, GH_RUN_ID, GH_RUN_ATTEMPT, GH_WORKFLOW_NAME,
 #   GH_REF_NAME, PREP_VERSION, PREP_KMS_RELEASE_TAG, PREP_TARGET_COMMIT.
@@ -35,6 +37,7 @@ node_policy_file="node-policy/published-mrtds.json"
 profiles=(debug debug-read-only locked-read-only)
 metrics=(mrtd rtmr0 rtmr1 rtmr2 rtmr3)
 out="release-assets"
+rules_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mkdir -p "${out}"
 
 fail() {
@@ -55,6 +58,9 @@ for profile in "${profiles[@]}"; do
     '.name == ("merotee-kms-" + $p + "-" + $v) and .family == ("merotee-kms-" + $p)' \
     "${dir}/image.json" >/dev/null \
     || fail "${dir}/image.json is not the release image merotee-kms-${profile}-${version//./-} in family merotee-kms-${profile}"
+  [[ -f "${dir}/peer-allowed-firmware.json" ]] || fail "Carried KMS firmware pairs not found at ${dir}/peer-allowed-firmware.json"
+  jq -e -L "${rules_dir}" --arg p "${profile}" 'include "firmware-pairs"; .profiles[$p].allowed_firmware | firmware_pairs_ok' "${node_policy_file}" >/dev/null \
+    || fail "${node_tag} has no well-formed ${profile} node allowed_firmware"
   for key in allowed_tcb_statuses "${metrics[@]/#/allowed_}"; do
     jq -e --arg k "${key}" '.policy[$k] | type == "array" and length > 0' "${dir}/kms-measurements.json" >/dev/null \
       || fail "KMS ${profile} measurements have no ${key}"
@@ -101,7 +107,7 @@ read -r default_binding_hex default_binding_b64 < <(
 policy_registry_source_path="release-probe+node"
 
 for profile in "${profiles[@]}"; do
-  jq -n -L "$(dirname "${BASH_SOURCE[0]}")/.." \
+  jq -n -L "${rules_dir}" \
     --arg profile "${profile}" \
     --arg tag "${version}" \
     --arg commit "${PREP_TARGET_COMMIT}" \
@@ -114,10 +120,13 @@ for profile in "${profiles[@]}"; do
     --arg default_binding_hex "${default_binding_hex}" \
     --arg default_binding_b64 "${default_binding_b64}" \
     --slurpfile kms "$(kms_measurements "${profile}")" \
+    --slurpfile peers "probe-artifacts/kms-probe-${version}-${profile}/peer-allowed-firmware.json" \
     --slurpfile node "${node_policy_file}" \
-    'include "tcb-policy";
+    'include "tcb-policy"; include "firmware-pairs";
     ($kms[0].policy) as $k
     | ($node[0].profiles[$profile]) as $n
+    | ([{mrtd: $k.allowed_mrtd[0], rtmr0: $k.allowed_rtmr0[0]}] + $peers[0] | pairs_lowered | distinct_in_order | firmware_pairs_lower) as $kp
+    | ($n.allowed_firmware | firmware_pairs_lower) as $np
     | if tcb_list_ok($k.allowed_tcb_statuses) and tcb_list_ok($n.allowed_tcb_statuses) then . else error("a TCB status list is neither uptodate nor uptodate and outofdate") end
     | {
       schema_version: 1,
@@ -153,14 +162,16 @@ for profile in "${profiles[@]}"; do
       },
       policy: {
         kms_allowed_tcb_statuses: $k.allowed_tcb_statuses,
-        kms_allowed_mrtd: $k.allowed_mrtd,
-        kms_allowed_rtmr0: $k.allowed_rtmr0,
+        kms_allowed_firmware: $kp,
+        kms_allowed_mrtd: ($kp | pair_register("mrtd")),
+        kms_allowed_rtmr0: ($kp | pair_register("rtmr0")),
         kms_allowed_rtmr1: $k.allowed_rtmr1,
         kms_allowed_rtmr2: $k.allowed_rtmr2,
         kms_allowed_rtmr3: $k.allowed_rtmr3,
         node_allowed_tcb_statuses: $n.allowed_tcb_statuses,
-        node_allowed_mrtd: $n.allowed_mrtd,
-        node_allowed_rtmr0: $n.allowed_rtmr0,
+        node_allowed_firmware: $np,
+        node_allowed_mrtd: ($np | pair_register("mrtd")),
+        node_allowed_rtmr0: ($np | pair_register("rtmr0")),
         node_allowed_rtmr1: $n.allowed_rtmr1,
         node_allowed_rtmr2: $n.allowed_rtmr2,
         node_allowed_rtmr3: $n.allowed_rtmr3
@@ -302,6 +313,16 @@ measurement_table() {
   done
 }
 
+firmware_table() {
+  echo "| Profile | Role | MRTD | RTMR0 |"
+  echo "|---|---|---|---|"
+  for profile in "${profiles[@]}"; do
+    jq -r --arg p "${profile}" '
+      (["kms", "node"][] as $role | .policy["\($role)_allowed_firmware"][] | "| \($p) | \($role) | `\(.mrtd)` | `\(.rtmr0)` |")
+    ' "${out}/kms-attestation-policy.${profile}.json"
+  done
+}
+
 run_url="https://github.com/${GH_REPOSITORY}/actions/runs/${GH_RUN_ID}"
 {
   echo "## mero-kms release ${version}"
@@ -332,6 +353,10 @@ run_url="https://github.com/${GH_REPOSITORY}/actions/runs/${GH_RUN_ID}"
   echo "### Node measurements (enforced by the KMS for /get-key)"
   echo ""
   measurement_table node
+  echo ""
+  echo "### Firmware pairs (an MRTD and RTMR0 are accepted only together)"
+  echo ""
+  firmware_table
   echo ""
   echo "### Binary archives (SHA-256)"
   echo ""

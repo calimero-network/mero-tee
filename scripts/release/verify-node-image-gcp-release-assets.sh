@@ -234,10 +234,11 @@ for required in \
   fi
 done
 
-jq -e -L "$(dirname "${BASH_SOURCE[0]}")" --arg tag "${logical_tag}" 'include "tcb-policy";
+jq -e -L "$(dirname "${BASH_SOURCE[0]}")" --arg tag "${logical_tag}" 'include "tcb-policy"; include "firmware-pairs";
   ((.role // "node") == "node") and
   .tag == $tag and
   all(.profiles[]; tcb_list_ok(.allowed_tcb_statuses)) and
+  all(.profiles[]; node_profile_firmware_ok) and
 
   (.profiles.debug.mrtd | type == "string" and test("^[A-Fa-f0-9]{96}$")) and
   (.profiles["debug-read-only"].mrtd | type == "string" and test("^[A-Fa-f0-9]{96}$")) and

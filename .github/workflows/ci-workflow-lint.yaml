@@ -182,6 +182,25 @@ jobs:
         shell: bash
         run: scripts/ci/tests/kms-get-version-info-test.sh
 
+      # Each release lists the firmware pairs (MRTD with RTMR0) of the last three
+      # firmware it saw, carried from earlier signed releases: the one rule for a
+      # valid pair list, the carry-forward (against fake gh and cosign) and the
+      # node release assembly that uses it.
+      - name: Check the firmware pair rules
+        id: firmware_pairs_jq_test
+        shell: bash
+        run: scripts/ci/tests/firmware-pairs-jq-test.sh
+
+      - name: Check firmware pairs are carried from earlier signed releases
+        id: collect_firmware_pairs_test
+        shell: bash
+        run: scripts/ci/tests/collect-firmware-pairs-test.sh
+
+      - name: Check the node release publishes firmware pairs
+        id: node_published_firmware_test
+        shell: bash
+        run: scripts/ci/tests/node-published-firmware-test.sh
+
       # Secrets must be CREATED restricted, not created loose and tightened.
       # None of these units set `UMask=`, so systemd's default 0022 makes a
       # token 0644 and a later `chmod` closes the window only after the secret
@@ -487,6 +506,9 @@ jobs:
             --checks-line "- release image name test: ${{ steps.release_image_name_test.outcome }}" \
             --checks-line "- image-number allocation test: ${{ steps.allocate_image_version_test.outcome }}" \
             --checks-line "- KMS release publishes over a draft: ${{ steps.kms_get_version_info_test.outcome }}" \
+            --checks-line "- firmware pair rules: ${{ steps.firmware_pairs_jq_test.outcome }}" \
+            --checks-line "- firmware pairs carried from signed releases: ${{ steps.collect_firmware_pairs_test.outcome }}" \
+            --checks-line "- node release publishes firmware pairs: ${{ steps.node_published_firmware_test.outcome }}" \
             --checks-line "- token files created under umask: ${{ steps.secret_umask_test.outcome }}" \
             --checks-line "- data disk mounted before use: ${{ steps.data_disk_test.outcome }}" \
             --checks-line "- recovery and backup disks mounted safely: ${{ steps.app_disks_test.outcome }}" \

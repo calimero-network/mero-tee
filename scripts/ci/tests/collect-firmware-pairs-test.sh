@@ -219,12 +219,14 @@ expect_fail "a release with neither pairs nor legacy values stops the run" 1
 
 reset
 releases
-echo '[{"mrtd": "abc", "rtmr0": "abc"}]' > "${TMP}/fresh.json"
-if bash "${COLLECT}" --fresh "${TMP}/fresh.json" --tag-prefix mero-tee-v --asset published-mrtds.json --workflow w --pairs . >/dev/null 2>&1; then
-  report refused accepted "a malformed fresh pair"
-else
-  report refused refused "a malformed fresh pair"
-fi
+for bad in '[{"mrtd": "abc", "rtmr0": "abc"}]' '{}' "$(pairs 1 1 | jq -c .)"; do
+  echo "${bad}" > "${TMP}/fresh.json"
+  if bash "${COLLECT}" --fresh "${TMP}/fresh.json" --tag-prefix mero-tee-v --asset published-mrtds.json --workflow w --pairs . >/dev/null 2>&1; then
+    report refused accepted "a malformed fresh list: ${bad:0:30}"
+  else
+    report refused refused "a malformed fresh list: ${bad:0:30}"
+  fi
+done
 
 if [[ "${failures}" -gt 0 ]]; then
   echo "${failures} check(s) failed"

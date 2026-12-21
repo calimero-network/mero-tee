@@ -20,7 +20,8 @@ report() {
 
 hex() { printf "%02x" "$1" | head -c 2 | python3 -c 'import sys; print(sys.stdin.read() * 48)'; }
 
-# kms_tcb / node_tcb: JSON lists.
+# kms_tcb / node_tcb: JSON lists. Each node profile lists one pair (a, a); each
+# KMS probe measures (b, b) and carries one earlier pair (c, c).
 fixtures() {
   local dir="$1" kms_tcb="$2" node_tcb="$3" n=0
   mkdir -p "${dir}/artifacts" "${dir}/node-policy"
@@ -32,18 +33,19 @@ fixtures() {
     jq -n --argjson tcb "${kms_tcb}" --arg a "$(hex $((n * 4 + 1)))" --arg b "$(hex $((n * 4 + 2)))" \
       '{policy: {allowed_tcb_statuses: $tcb, allowed_mrtd: [$a], allowed_rtmr0: [$a], allowed_rtmr1: [$a], allowed_rtmr2: [$a], allowed_rtmr3: [$b]}}' \
       > "${dir}/probe-artifacts/kms-probe-${VERSION}-${p}/kms-measurements.json"
+    jq -n --arg c "$(hex $((n * 4 + 40)))" '[{mrtd: $c, rtmr0: $c}]' > "${dir}/probe-artifacts/kms-probe-${VERSION}-${p}/peer-allowed-firmware.json"
     jq -n --arg n "merotee-kms-${p}-${VERSION//./-}" --arg f "merotee-kms-${p}" \
       '{name: $n, family: $f, project: "proj", id: "1"}' > "${dir}/probe-artifacts/kms-probe-${VERSION}-${p}/image.json"
     node="$(jq -n --argjson node "${node}" --arg p "${p}" --argjson tcb "${node_tcb}" --arg a "$(hex $((n * 4 + 3)))" --arg b "$(hex $((n * 4 + 4)))" \
-      '$node | .profiles[$p] = {allowed_tcb_statuses: $tcb, allowed_mrtd: [$a], allowed_rtmr0: [$a], allowed_rtmr1: [$a], allowed_rtmr2: [$a], allowed_rtmr3: [$b]}')"
+      '$node | .profiles[$p] = {allowed_firmware: [{mrtd: $a, rtmr0: $a}], allowed_tcb_statuses: $tcb, allowed_mrtd: [$a], allowed_rtmr0: [$a], allowed_rtmr1: [$a], allowed_rtmr2: [$a], allowed_rtmr3: [$b]}')"
   done
   echo "${node}" > "${dir}/node-policy/published-mrtds.json"
 }
 
 assemble() {
-  local name="$1" want="$2" dir="${TMP}/${1// /_}"
-  shift 2
-  fixtures "${dir}" "$@"
+  local name="$1" want="$2" kms_tcb="$3" node_tcb="$4" mutate="${5:-}" dir="${TMP}/${1// /_}"
+  fixtures "${dir}" "${kms_tcb}" "${node_tcb}"
+  if [[ -n "${mutate}" ]]; then (cd "${dir}" && bash -c "${mutate}"); fi
   local got=refused
   if (cd "${dir}" && GH_REPOSITORY=o/r GH_RUN_ID=1 GH_RUN_ATTEMPT=1 GH_WORKFLOW_NAME=w GH_REF_NAME=r \
       PREP_VERSION="${VERSION}" PREP_KMS_RELEASE_TAG="mero-kms-v${VERSION}" PREP_TARGET_COMMIT=abc \
@@ -61,6 +63,23 @@ assemble "outofdate alone" refused '["outofdate"]' "${UP}"
 assemble "KMS list with revoked" refused '["uptodate","revoked"]' "${UP}"
 assemble "node list with revoked beside outofdate" refused "${UP}" '["uptodate","outofdate","revoked"]'
 assemble "node list with another status" refused "${UP}" '["uptodate","swhardeningneeded"]'
+
+# Firmware pairs: the KMS list is the probe's pair, then the carried ones; the
+# node list is the node release's. The legacy lists are what the pairs imply.
+policy_file="${TMP}/a_strict_release/release-assets/kms-attestation-policy.locked-read-only.json"
+report 2 "$(jq '.policy.kms_allowed_firmware | length' "${policy_file}")" "the KMS pairs are the fresh pair and the carried one"
+report "$(hex 13)/$(hex 52)" "$(jq -r '.policy.kms_allowed_mrtd | join("/")' "${policy_file}")" "the KMS legacy MRTD list is the pairs' MRTDs, fresh first"
+report "$(hex 15)" "$(jq -r '.policy.node_allowed_firmware[0].mrtd' "${policy_file}")" "the node pair is the node release's"
+report "$(hex 15)" "$(jq -r '.policy.node_allowed_rtmr0 | join("/")' "${policy_file}")" "the node legacy RTMR0 list is the pair's"
+assemble "a carried pair equal to the fresh one" accepted "${UP}" "${UP}" \
+  "jq -n --arg b \"\$(jq -r '.policy.allowed_mrtd[0]' probe-artifacts/kms-probe-${VERSION}-locked-read-only/kms-measurements.json)\" '[{mrtd: \$b, rtmr0: \$b}]' > probe-artifacts/kms-probe-${VERSION}-locked-read-only/peer-allowed-firmware.json"
+report 1 "$(jq '.policy.kms_allowed_firmware | length' "${TMP}/a_carried_pair_equal_to_the_fresh_one/release-assets/kms-attestation-policy.locked-read-only.json")" "a carried pair equal to the fresh one is listed once"
+assemble "no carried pairs" accepted "${UP}" "${UP}" "echo '[]' > probe-artifacts/kms-probe-${VERSION}-debug/peer-allowed-firmware.json"
+report 1 "$(jq '.policy.kms_allowed_firmware | length' "${TMP}/no_carried_pairs/release-assets/kms-attestation-policy.debug.json")" "no carried pairs leaves the fresh pair"
+assemble "a missing carried-pairs file" refused "${UP}" "${UP}" "rm probe-artifacts/kms-probe-${VERSION}-debug/peer-allowed-firmware.json"
+assemble "a malformed carried pair" refused "${UP}" "${UP}" "echo '[{\"mrtd\": \"abc\", \"rtmr0\": \"abc\"}]' > probe-artifacts/kms-probe-${VERSION}-debug/peer-allowed-firmware.json"
+assemble "a node release without pairs" refused "${UP}" "${UP}" "jq 'del(.profiles[\"debug\"].allowed_firmware)' node-policy/published-mrtds.json > n.json && mv n.json node-policy/published-mrtds.json"
+assemble "a node release with a duplicate pair" refused "${UP}" "${UP}" "jq '.profiles[\"debug\"].allowed_firmware += .profiles[\"debug\"].allowed_firmware' node-policy/published-mrtds.json > n.json && mv n.json node-policy/published-mrtds.json"
 
 # The signed policy carries no acknowledgement field.
 if jq -e 'has("tcb_recovery_ack")' "${TMP}/KMS_and_node_allow_outofdate/release-assets/kms-attestation-policy.json" >/dev/null; then

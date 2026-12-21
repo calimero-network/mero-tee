@@ -9,7 +9,7 @@
 # Optional env:
 #   SERIAL_CONSOLE=true  diagnostic build: kernel and journal on ttyS0 (changes RTMR2)
 #   MERO_KMS_BINARY, KMS_NODE_POLICY_FILE, KMS_AGENT_POLICY_FILE,
-#   MERO_INFERENCE_GATE_BINARY                                   build.sh's inputs
+#   KMS_PEER_FIRMWARE_FILE, MERO_INFERENCE_GATE_BINARY           build.sh's inputs
 #   MKOSI_CACHE_DIR      keep mkosi's repository metadata (CACHE/cache) and
 #                        downloaded packages (CACHE/packages) here, e.g. to
 #                        save and restore them between CI runs. The snapshot
@@ -62,7 +62,7 @@ fi
 # the same inputs, and build_timing.py (at the end of this script) says which
 # stretch it was.
 build_log="${EVIDENCE_DIR}/mkosi-build.log"
-sudo --preserve-env=PROFILE,ROLE,MERO_KMS_BINARY,KMS_NODE_POLICY_FILE,KMS_AGENT_POLICY_FILE,MERO_INFERENCE_GATE_BINARY,DOWNLOAD_CACHE \
+sudo --preserve-env=PROFILE,ROLE,MERO_KMS_BINARY,KMS_NODE_POLICY_FILE,KMS_AGENT_POLICY_FILE,KMS_PEER_FIRMWARE_FILE,MERO_INFERENCE_GATE_BINARY,DOWNLOAD_CACHE \
   env "PATH=${PATH}" "${repo}/mero-tee/mkosi-image/build.sh" "${MKOSI_OUT}" -- "${extra[@]}" 2>&1 \
   | perl -MPOSIX -ne 'BEGIN { $| = 1 } print strftime("%H:%M:%S ", gmtime), $_' \
   | tee "${build_log}"

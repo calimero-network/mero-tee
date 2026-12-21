@@ -207,7 +207,7 @@ expected_binding_hex="$(printf '%s' 'mero-kms-attest-v1' | sha256sum | awk '{pri
 check_policy() {
   local file="$1"
   local profile="$2"
-  jq -e -L "$(dirname "${BASH_SOURCE[0]}")" --arg tag "${logical_tag}" --arg profile "${profile}" --arg binding "${expected_binding_hex}" 'include "tcb-policy";
+  jq -e -L "$(dirname "${BASH_SOURCE[0]}")" --arg tag "${logical_tag}" --arg profile "${profile}" --arg binding "${expected_binding_hex}" 'include "tcb-policy"; include "firmware-pairs";
     .schema_version == 1 and
     .tag == $tag and
     .role == "kms" and
@@ -223,6 +223,7 @@ check_policy() {
     (.policy.node_allowed_tcb_statuses | index("uptodate") != null) and
     tcb_list_ok(.policy.kms_allowed_tcb_statuses) and
     tcb_list_ok(.policy.node_allowed_tcb_statuses) and
+    (.policy | kms_policy_firmware_ok) and
     (.policy as $p | all(["kms", "node"][] as $role | ["mrtd", "rtmr0", "rtmr1", "rtmr2", "rtmr3"][] as $m
       | $p["\($role)_allowed_\($m)"]; type == "array" and length > 0))
   ' "${file}" >/dev/null || { echo "$(basename "${file}") does not have the expected shape"; exit 1; }

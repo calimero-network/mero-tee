@@ -106,6 +106,7 @@ jobs:
           set -euo pipefail
           for script in scripts/release/kms/*.sh scripts/release/verify-kms-release-assets.sh \
             scripts/release/inference/run-inference-probe.sh \
+            scripts/release/collect-firmware-pairs.sh \
             scripts/ci/probes/node_log_auth_probe.sh scripts/ci/probes/log_auth_metadata.sh; do
             bash -n "${script}"
           done
@@ -420,6 +421,27 @@ jobs:
         with:
           name: node-policy
           path: node-policy/
+
+      - name: Install cosign to verify earlier releases
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+
+      # The KMS firmware pairs of earlier signed releases, baked into this image
+      # as PEER_ALLOWED_FIRMWARE so a replica on that firmware can still join.
+      # Two, not three: release-metadata adds this release's own pair.
+      - name: Carry the KMS firmware pairs of earlier releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p probe
+          echo '[]' > "${RUNNER_TEMP}/no-pairs.json"
+          bash scripts/release/collect-firmware-pairs.sh --fresh "${RUNNER_TEMP}/no-pairs.json" --max 2 \
+            --tag-prefix mero-kms-v --exclude-tag "mero-kms-v${VERSION}" \
+            --asset "kms-attestation-policy.${PROFILE}.json" --workflow release-kms.yaml \
+            --pairs '.policy.kms_allowed_firmware' \
+            --legacy-mrtd '.policy.kms_allowed_mrtd[0]' --legacy-rtmr0 '.policy.kms_allowed_rtmr0[0]' \
+            > probe/peer-allowed-firmware.json
+          echo "KMS_PEER_FIRMWARE_FILE=${PWD}/probe/peer-allowed-firmware.json" >> "${GITHUB_ENV}"
 
       - name: Stage the binary and the node allowlist the KMS serves
         run: |

@@ -6,6 +6,7 @@ set -euo pipefail
 # Produces: published-mrtds.json, release-provenance.json, release-notes.md, checksums.
 
 release_tag="${RELEASE_VERSION:?RELEASE_VERSION is required}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 validate_mrtd_file() {
   local file_path="$1"
@@ -127,7 +128,7 @@ validate_measurement_policy_file "artifacts/measurement-policy-candidates-locked
 ensure_policy_matches_mrtd "artifacts/mrtd-debug.json" "artifacts/measurement-policy-candidates-debug.json" "debug"
 ensure_policy_matches_mrtd "artifacts/mrtd-debug-read-only.json" "artifacts/measurement-policy-candidates-debug-read-only.json" "debug-read-only"
 ensure_policy_matches_mrtd "artifacts/mrtd-locked-read-only.json" "artifacts/measurement-policy-candidates-locked-read-only.json" "locked-read-only"
-merod="$(bash "$(dirname "${BASH_SOURCE[0]}")/merod-from-release-attestations.sh" artifacts mero-tee/versions.json)"
+merod="$(bash "${script_dir}/merod-from-release-attestations.sh" artifacts mero-tee/versions.json)"
 
 # MRTD is firmware-only (TDVF) per GCP TDX docs; identical for all profiles.
 # RTMR[2] includes kernel cmdline; we inject calimero.role=node + calimero.profile=<profile> so each profile
@@ -164,15 +165,40 @@ if [[ "${profiles_differ}" != "true" ]]; then
   exit 1
 fi
 
-jq -n \
+# Each profile lists this release's firmware pair, then the pairs of earlier
+# signed releases (collect-firmware-pairs.sh), so a VM on firmware Google has
+# rolled out only to some regions is still admitted.
+collect_profile_pairs() {
+  local profile="$1"
+  jq 'def hex: sub("^0x"; "") | ascii_downcase;
+      [{mrtd: (.policy.allowed_mrtd[0] // "" | hex), rtmr0: (.policy.allowed_rtmr0[0] // "" | hex)}]' \
+    "artifacts/measurement-policy-candidates-${profile}.json" > "artifacts/fresh-firmware-${profile}.json"
+  bash "${script_dir}/../collect-firmware-pairs.sh" \
+    --fresh "artifacts/fresh-firmware-${profile}.json" \
+    --tag-prefix mero-tee-v --exclude-tag "mero-tee-v${release_tag}" \
+    --asset published-mrtds.json --workflow release-node-image-gcp.yaml \
+    --pairs ".profiles[\"${profile}\"].allowed_firmware" \
+    --legacy-mrtd ".profiles[\"${profile}\"].allowed_mrtd[0]" \
+    --legacy-rtmr0 ".profiles[\"${profile}\"].allowed_rtmr0[0]" \
+    > "artifacts/firmware-pairs-${profile}.json"
+}
+collect_profile_pairs debug
+collect_profile_pairs debug-read-only
+collect_profile_pairs locked-read-only
+
+jq -n -L "${script_dir}/.." \
   --arg tag "${release_tag}" \
+  --slurpfile debug_pairs artifacts/firmware-pairs-debug.json \
+  --slurpfile debug_ro_pairs artifacts/firmware-pairs-debug-read-only.json \
+  --slurpfile locked_ro_pairs artifacts/firmware-pairs-locked-read-only.json \
   --slurpfile debug artifacts/mrtd-debug.json \
   --slurpfile debug_ro artifacts/mrtd-debug-read-only.json \
   --slurpfile locked_ro artifacts/mrtd-locked-read-only.json \
   --slurpfile debug_policy artifacts/measurement-policy-candidates-debug.json \
   --slurpfile debug_ro_policy artifacts/measurement-policy-candidates-debug-read-only.json \
   --slurpfile locked_ro_policy artifacts/measurement-policy-candidates-locked-read-only.json \
-  '{
+  'include "firmware-pairs";
+  {
     role: "node",
     tag: $tag,
     generated_at: (now | todate),
@@ -185,8 +211,9 @@ jq -n \
     profiles: {
       debug: (
         $debug[0] + {
-          allowed_mrtd: ($debug_policy[0].policy.allowed_mrtd // []),
-          allowed_rtmr0: ($debug_policy[0].policy.allowed_rtmr0 // []),
+          allowed_firmware: $debug_pairs[0],
+          allowed_mrtd: ($debug_pairs[0] | pair_register("mrtd")),
+          allowed_rtmr0: ($debug_pairs[0] | pair_register("rtmr0")),
           allowed_rtmr1: ($debug_policy[0].policy.allowed_rtmr1 // []),
           allowed_rtmr2: ($debug_policy[0].policy.allowed_rtmr2 // []),
           allowed_rtmr3: ($debug_policy[0].policy.allowed_rtmr3 // []),
@@ -195,8 +222,9 @@ jq -n \
       ),
       "debug-read-only": (
         $debug_ro[0] + {
-          allowed_mrtd: ($debug_ro_policy[0].policy.allowed_mrtd // []),
-          allowed_rtmr0: ($debug_ro_policy[0].policy.allowed_rtmr0 // []),
+          allowed_firmware: $debug_ro_pairs[0],
+          allowed_mrtd: ($debug_ro_pairs[0] | pair_register("mrtd")),
+          allowed_rtmr0: ($debug_ro_pairs[0] | pair_register("rtmr0")),
           allowed_rtmr1: ($debug_ro_policy[0].policy.allowed_rtmr1 // []),
           allowed_rtmr2: ($debug_ro_policy[0].policy.allowed_rtmr2 // []),
           allowed_rtmr3: ($debug_ro_policy[0].policy.allowed_rtmr3 // []),
@@ -205,8 +233,9 @@ jq -n \
       ),
       "locked-read-only": (
         $locked_ro[0] + {
-          allowed_mrtd: ($locked_ro_policy[0].policy.allowed_mrtd // []),
-          allowed_rtmr0: ($locked_ro_policy[0].policy.allowed_rtmr0 // []),
+          allowed_firmware: $locked_ro_pairs[0],
+          allowed_mrtd: ($locked_ro_pairs[0] | pair_register("mrtd")),
+          allowed_rtmr0: ($locked_ro_pairs[0] | pair_register("rtmr0")),
           allowed_rtmr1: ($locked_ro_policy[0].policy.allowed_rtmr1 // []),
           allowed_rtmr2: ($locked_ro_policy[0].policy.allowed_rtmr2 // []),
           allowed_rtmr3: ($locked_ro_policy[0].policy.allowed_rtmr3 // []),
@@ -227,9 +256,10 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   } >> "${GITHUB_STEP_SUMMARY}"
 fi
 
-jq -e -L "$(dirname "${BASH_SOURCE[0]}")/.." 'include "tcb-policy";
+jq -e -L "${script_dir}/.." 'include "tcb-policy"; include "firmware-pairs";
   .role == "node" and
   all(.profiles[]; tcb_list_ok(.allowed_tcb_statuses)) and
+  all(.profiles[]; firmware_fields_ok("allowed_firmware"; "allowed_mrtd"; "allowed_rtmr0")) and
   (.profiles.debug.allowed_tcb_statuses | type == "array" and length > 0 and (index("uptodate") != null)) and
   (.profiles.debug.allowed_mrtd | type == "array" and length > 0) and
   (.profiles.debug.allowed_rtmr0 | type == "array" and length > 0) and
@@ -402,6 +432,7 @@ run_url="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
   jq '.profiles.debug | {
     mrtd,
     allowed_tcb_statuses,
+    allowed_firmware,
     allowed_mrtd,
     allowed_rtmr0,
     allowed_rtmr1,
@@ -415,6 +446,7 @@ run_url="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
   jq '.profiles["debug-read-only"] | {
     mrtd,
     allowed_tcb_statuses,
+    allowed_firmware,
     allowed_mrtd,
     allowed_rtmr0,
     allowed_rtmr1,
@@ -428,6 +460,7 @@ run_url="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
   jq '.profiles["locked-read-only"] | {
     mrtd,
     allowed_tcb_statuses,
+    allowed_firmware,
     allowed_mrtd,
     allowed_rtmr0,
     allowed_rtmr1,
