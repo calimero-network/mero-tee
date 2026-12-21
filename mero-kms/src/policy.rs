@@ -3,7 +3,7 @@
 use calimero_tee_attestation::DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER;
 use eyre::{bail, Result as EyreResult};
 
-use crate::measurement::HexMeasurement;
+use crate::measurement::{FirmwarePair, HexMeasurement};
 
 /// The kind of TD a policy entry admits. The KMS infers it from the entry a
 /// quote matches; a requester never states it. It picks the key namespace, so
@@ -34,18 +34,16 @@ impl std::fmt::Display for Role {
 
 /// The measurements of one released image role.
 ///
-/// A quote matches an entry only when all five registers are in that entry's
-/// lists. Matching each register against a list pooled across roles would
+/// A quote matches an entry only when its `(MRTD, RTMR0)` is a listed pair and
+/// RTMR1-3 are in that entry's lists. Matching each register against a list pooled across roles would
 /// accept combinations no released image produces, such as a node's MRTD to
 /// RTMR2 with an agent's RTMR3.
 #[derive(Debug, Clone)]
 pub struct PolicyEntry {
     /// The role a quote matching this entry is released keys as.
     pub role: Role,
-    /// Allowed MRTD values.
-    pub allowed_mrtd: Vec<HexMeasurement>,
-    /// Allowed RTMR0 values.
-    pub allowed_rtmr0: Vec<HexMeasurement>,
+    /// Allowed `(MRTD, RTMR0)` pairs.
+    pub allowed_firmware: Vec<FirmwarePair>,
     /// Allowed RTMR1 values.
     pub allowed_rtmr1: Vec<HexMeasurement>,
     /// Allowed RTMR2 values.
@@ -59,27 +57,28 @@ impl PolicyEntry {
     pub fn new(role: Role) -> Self {
         Self {
             role,
-            allowed_mrtd: Vec::new(),
-            allowed_rtmr0: Vec::new(),
+            allowed_firmware: Vec::new(),
             allowed_rtmr1: Vec::new(),
             allowed_rtmr2: Vec::new(),
             allowed_rtmr3: Vec::new(),
         }
     }
 
-    /// Return the five TDX measurement register allowlists as `(label, allowlist)` pairs.
-    ///
-    /// This centralizes the MRTD + RTMR0–3 iteration order so callers don't
-    /// repeat the same five-element array construction.
-    pub fn register_fields(&self) -> [(&'static str, &[HexMeasurement]); 5] {
+    /// Return the RTMR1-3 allowlists as `(label, allowlist)` pairs.
+    pub fn rtmr_fields(&self) -> [(&'static str, &[HexMeasurement]); 3] {
         [
-            ("MRTD", &self.allowed_mrtd),
-            ("RTMR0", &self.allowed_rtmr0),
             ("RTMR1", &self.allowed_rtmr1),
             ("RTMR2", &self.allowed_rtmr2),
             ("RTMR3", &self.allowed_rtmr3),
         ]
     }
+}
+
+/// Whether `(mrtd, rtmr0)` is one of `pairs`, compared case-insensitively.
+pub fn firmware_listed(pairs: &[FirmwarePair], mrtd: &str, rtmr0: &str) -> bool {
+    pairs
+        .iter()
+        .any(|(m, r)| m.matches_raw(mrtd) && r.matches_raw(rtmr0))
 }
 
 /// Attestation verification policy for key release.
@@ -92,6 +91,9 @@ pub struct AttestationPolicy {
     pub allowed_tcb_statuses: Vec<String>,
     /// One entry per image role this KMS serves.
     pub entries: Vec<PolicyEntry>,
+    /// KMS firmware pairs a joining peer replica may have besides this
+    /// replica's own.
+    pub peer_firmware: Vec<FirmwarePair>,
 }
 
 impl Default for AttestationPolicy {
@@ -100,6 +102,7 @@ impl Default for AttestationPolicy {
             enforce_measurement_policy: true,
             allowed_tcb_statuses: vec!["uptodate".to_owned()],
             entries: Vec::new(),
+            peer_firmware: Vec::new(),
         }
     }
 }
@@ -108,6 +111,30 @@ impl AttestationPolicy {
     /// The entry for `role`, if this KMS serves it.
     pub fn entry(&self, role: Role) -> Option<&PolicyEntry> {
         self.entries.iter().find(|entry| entry.role == role)
+    }
+
+    /// Check a quote's firmware against an entry's pairs; the error names the
+    /// pair it measured.
+    pub fn check_firmware(entry: &PolicyEntry, mrtd: &str, rtmr0: &str) -> Result<(), String> {
+        if entry.allowed_firmware.is_empty() {
+            return Err("firmware allowlist is empty".to_owned());
+        }
+        if firmware_listed(&entry.allowed_firmware, mrtd, rtmr0) {
+            return Ok(());
+        }
+        let short = |raw: &str| {
+            raw.trim()
+                .trim_start_matches("0x")
+                .to_ascii_lowercase()
+                .chars()
+                .take(12)
+                .collect::<String>()
+        };
+        Err(format!(
+            "firmware (MRTD {}.., RTMR0 {}..) is not a listed pair; MRTD and RTMR0 are matched as a pair",
+            short(mrtd),
+            short(rtmr0)
+        ))
     }
 
     /// Check a raw measurement value against the allowlist for a named register.
@@ -134,13 +161,16 @@ impl AttestationPolicy {
     }
 }
 
-/// Whether some quote could match both entries: every register's lists share
-/// a value.
+/// Whether some quote could match both entries: the firmware pair sets share
+/// a pair and every RTMR1-3 list shares a value.
 fn entries_overlap(a: &PolicyEntry, b: &PolicyEntry) -> bool {
-    a.register_fields()
+    a.allowed_firmware
         .iter()
-        .zip(b.register_fields())
-        .all(|((_, ours), (_, theirs))| ours.iter().any(|value| theirs.contains(value)))
+        .any(|pair| b.allowed_firmware.contains(pair))
+        && a.rtmr_fields()
+            .iter()
+            .zip(b.rtmr_fields())
+            .all(|((_, ours), (_, theirs))| ours.iter().any(|value| theirs.contains(value)))
 }
 
 /// Refuse a revoked platform whatever the allowlist says.
@@ -188,7 +218,7 @@ pub fn validate_policy_requirements(
         );
     }
     if policy.entries.is_empty() {
-        bail!("Measurement policy is enforced, but it has no entries. Set ALLOWED_MRTD..RTMR3.");
+        bail!("Measurement policy is enforced, but it has no entries. Set ALLOWED_FIRMWARE and ALLOWED_RTMR1..RTMR3.");
     }
 
     for (index, entry) in policy.entries.iter().enumerate() {
@@ -207,7 +237,7 @@ pub fn validate_policy_requirements(
             .find(|earlier| entries_overlap(earlier, entry))
         {
             bail!(
-                "Measurement policy entries {} and {} share a value in every register, \
+                "Measurement policy entries {} and {} share a firmware pair and a value in every RTMR, \
                  so one quote could match both",
                 earlier.role,
                 entry.role
@@ -217,7 +247,15 @@ pub fn validate_policy_requirements(
             Role::Node => "",
             Role::Agent => "AGENT_",
         };
-        for (label, allowlist) in entry.register_fields() {
+        if entry.allowed_firmware.is_empty() {
+            bail!(
+                "Measurement policy is enforced, but the {} entry's allowed_firmware is empty. \
+                 Set {}ALLOWED_FIRMWARE to at least one trusted mrtd:rtmr0 pair.",
+                entry.role,
+                env_prefix
+            );
+        }
+        for (label, allowlist) in entry.rtmr_fields() {
             if allowlist.is_empty() {
                 bail!(
                     "Measurement policy is enforced, but the {} entry's allowed_{} is empty. \
@@ -242,8 +280,7 @@ mod tests {
         let measurement = HexMeasurement::parse(&"ab".repeat(MEASUREMENT_BYTES)).unwrap();
         PolicyEntry {
             role,
-            allowed_mrtd: vec![measurement.clone()],
-            allowed_rtmr0: vec![measurement.clone()],
+            allowed_firmware: vec![(measurement.clone(), measurement.clone())],
             allowed_rtmr1: vec![measurement.clone()],
             allowed_rtmr2: vec![measurement.clone()],
             allowed_rtmr3: vec![measurement],
@@ -255,6 +292,7 @@ mod tests {
             enforce_measurement_policy: true,
             allowed_tcb_statuses: vec!["uptodate".to_string()],
             entries: vec![strict_entry(Role::Node)],
+            peer_firmware: Vec::new(),
         }
     }
 
@@ -305,10 +343,10 @@ mod tests {
     fn validate_policy_requirements_names_the_agent_env_var() {
         let mut policy = strict_policy();
         let mut agent = strict_entry(Role::Agent);
-        agent.allowed_mrtd.clear();
+        agent.allowed_firmware.clear();
         policy.entries.push(agent);
         let err = validate(&policy).expect_err("an incomplete agent entry should fail");
-        assert!(err.to_string().contains("AGENT_ALLOWED_MRTD"), "{err}");
+        assert!(err.to_string().contains("AGENT_ALLOWED_FIRMWARE"), "{err}");
     }
 
     #[test]
@@ -317,6 +355,40 @@ mod tests {
         policy.entries.push(strict_entry(Role::Agent));
         let err = validate(&policy).expect_err("identical node and agent entries should fail");
         assert!(err.to_string().contains("could match both"), "{err}");
+    }
+
+    #[test]
+    fn validate_policy_requirements_rejects_an_empty_node_firmware_list() {
+        let mut policy = strict_policy();
+        policy.entries[0].allowed_firmware.clear();
+        let err = validate(&policy).expect_err("no firmware pair should fail");
+        assert!(err.to_string().contains("ALLOWED_FIRMWARE"), "{err}");
+    }
+
+    #[test]
+    fn entries_sharing_values_but_no_firmware_pair_do_not_overlap() {
+        let m = |c: &str| HexMeasurement::parse(&c.repeat(MEASUREMENT_BYTES)).unwrap();
+        let mut policy = strict_policy();
+        policy.entries[0].allowed_firmware = vec![(m("aa"), m("bb"))];
+        let mut agent = strict_entry(Role::Agent);
+        // Each register value appears in the node's pair, but never together.
+        agent.allowed_firmware = vec![(m("aa"), m("cc")), (m("dd"), m("bb"))];
+        policy.entries.push(agent);
+        validate(&policy).expect("no shared pair, so no quote matches both");
+    }
+
+    #[test]
+    fn check_firmware_names_the_measured_pair_and_matches_as_a_pair() {
+        let m = |c: &str| HexMeasurement::parse(&c.repeat(MEASUREMENT_BYTES)).unwrap();
+        let mut entry = strict_entry(Role::Node);
+        entry.allowed_firmware = vec![(m("aa"), m("bb")), (m("cc"), m("dd"))];
+        let [a, b, c, d] = ["aa", "bb", "cc", "dd"].map(|v| v.repeat(MEASUREMENT_BYTES));
+        AttestationPolicy::check_firmware(&entry, &a, &b).unwrap();
+        AttestationPolicy::check_firmware(&entry, &c.to_ascii_uppercase(), &d).unwrap();
+        let err = AttestationPolicy::check_firmware(&entry, &a, &d).unwrap_err();
+        assert!(err.contains("MRTD aaaaaaaaaaaa.."), "{err}");
+        assert!(err.contains("RTMR0 dddddddddddd.."), "{err}");
+        assert!(err.contains("matched as a pair"), "{err}");
     }
 
     #[test]
@@ -335,6 +407,7 @@ mod tests {
             enforce_measurement_policy: true,
             allowed_tcb_statuses: Vec::new(),
             entries: vec![PolicyEntry::new(Role::Node)],
+            peer_firmware: Vec::new(),
         };
         assert!(validate_policy_requirements(&policy, true).is_ok());
     }

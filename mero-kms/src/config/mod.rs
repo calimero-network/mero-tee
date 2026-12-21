@@ -21,16 +21,15 @@
 //! | `ENFORCE_MEASUREMENT_POLICY` | `bool` | `true` | Whether node TDX measurement checks are enforced |
 //! | `MERO_KMS_REQUIRE_SEALED_KEY_RELEASE` | `bool` | `true` | Refuse `/get-key` requests that do not ask for a sealed key |
 //! | `ALLOWED_TCB_STATUSES` | `CSV` | `uptodate` | Allowed TCB statuses, for nodes and for peer replicas |
-//! | `ALLOWED_MRTD` | `CSV` | *(empty)* | Allowed node MRTD hex values; required when enforcing |
-//! | `ALLOWED_RTMR0` | `CSV` | *(empty)* | Allowed node RTMR0 hex values; required when enforcing |
+//! | `ALLOWED_FIRMWARE` | `CSV` | *(empty)* | Allowed node `mrtd:rtmr0` pairs (each side 96 hex, at most 32, no duplicates), matched as a pair; required when enforcing. The old `ALLOWED_MRTD` and `ALLOWED_RTMR0` are refused |
 //! | `ALLOWED_RTMR1` | `CSV` | *(empty)* | Allowed node RTMR1 hex values; required when enforcing |
 //! | `ALLOWED_RTMR2` | `CSV` | *(empty)* | Allowed node RTMR2 hex values; required when enforcing |
 //! | `ALLOWED_RTMR3` | `CSV` | *(empty)* | Allowed node RTMR3 hex values; required when enforcing |
-//! | `AGENT_ALLOWED_MRTD` | `CSV` | *(empty)* | Allowed agent MRTD hex values. The five `AGENT_ALLOWED_*` are set together or not at all; unset, no agent is served |
-//! | `AGENT_ALLOWED_RTMR0` | `CSV` | *(empty)* | Allowed agent RTMR0 hex values |
+//! | `AGENT_ALLOWED_FIRMWARE` | `CSV` | *(empty)* | Allowed agent `mrtd:rtmr0` pairs. `AGENT_ALLOWED_FIRMWARE` and `AGENT_ALLOWED_RTMR1..3` are set together or not at all; unset, no agent is served |
 //! | `AGENT_ALLOWED_RTMR1` | `CSV` | *(empty)* | Allowed agent RTMR1 hex values |
 //! | `AGENT_ALLOWED_RTMR2` | `CSV` | *(empty)* | Allowed agent RTMR2 hex values |
 //! | `AGENT_ALLOWED_RTMR3` | `CSV` | *(empty)* | Allowed agent RTMR3 hex values |
+//! | `PEER_ALLOWED_FIRMWARE` | `CSV` | *(empty)* | KMS `mrtd:rtmr0` pairs a joining peer replica may have besides this replica's own. Its RTMR1-3 must still equal this replica's |
 //! | `MERO_KMS_BOOTSTRAP` | `bool` | `false` | Generate the cluster's root instead of joining. Set on exactly one replica, once |
 //! | `MERO_KMS_PEERS` | `CSV` | *(empty)* | Base URLs of replicas to join from. Untrusted: a wrong one only fails a join. Required unless `MERO_KMS_BOOTSTRAP=true` |
 //! | `MERO_KMS_JOIN_RETRY_SECS` | `u64` | `10` | Pause between rounds of join attempts (and of counter syncs) |
@@ -44,10 +43,20 @@ use eyre::{bail, Result as EyreResult};
 
 use crate::policy::{validate_policy_requirements, AttestationPolicy, PolicyEntry, Role};
 
-use self::env::{parse_bool_env, parse_csv_env, parse_measurement_list_env, read_env_utf8};
+use self::env::{
+    parse_bool_env, parse_csv_env, parse_firmware_list_env, parse_measurement_list_env,
+    read_env_utf8,
+};
 
 const KNOWN_PROFILES: [&str; 3] = ["debug", "debug-read-only", "locked-read-only"];
 const IMAGE_PROFILE_PATH: &str = "/etc/mero-kms/image-profile";
+/// Variables replaced by the firmware pair lists, with their replacement.
+const REPLACED_ENV: [(&str, &str); 4] = [
+    ("ALLOWED_MRTD", "ALLOWED_FIRMWARE"),
+    ("ALLOWED_RTMR0", "ALLOWED_FIRMWARE"),
+    ("AGENT_ALLOWED_MRTD", "AGENT_ALLOWED_FIRMWARE"),
+    ("AGENT_ALLOWED_RTMR0", "AGENT_ALLOWED_FIRMWARE"),
+];
 
 /// Configuration for the key releaser service.
 #[derive(Debug, Clone)]
@@ -249,6 +258,11 @@ fn key_prefix_from_env(name: &str, default: &str) -> String {
 /// The allowlists baked into the image: always the node entry from
 /// `ALLOWED_*`, and an agent entry from `AGENT_ALLOWED_*` when those are set.
 fn load_policy_from_env() -> EyreResult<AttestationPolicy> {
+    for (old, new) in REPLACED_ENV {
+        if std::env::var_os(old).is_some() {
+            bail!("{old} is no longer read; list mrtd:rtmr0 pairs in {new} instead");
+        }
+    }
     let mut entries = vec![entry_from_env(Role::Node, "")?];
     if let Some(agent) = optional_entry_from_env(Role::Agent, "AGENT_")? {
         entries.push(agent);
@@ -258,6 +272,7 @@ fn load_policy_from_env() -> EyreResult<AttestationPolicy> {
         allowed_tcb_statuses: parse_csv_env("ALLOWED_TCB_STATUSES", true)
             .unwrap_or_else(|| vec!["uptodate".to_string()]),
         entries,
+        peer_firmware: parse_firmware_list_env("PEER_ALLOWED_FIRMWARE")?,
     })
 }
 
@@ -266,32 +281,35 @@ fn entry_from_env(role: Role, env_prefix: &str) -> EyreResult<PolicyEntry> {
         |register: &str| parse_measurement_list_env(&format!("{env_prefix}ALLOWED_{register}"));
     Ok(PolicyEntry {
         role,
-        allowed_mrtd: list("MRTD")?,
-        allowed_rtmr0: list("RTMR0")?,
+        allowed_firmware: parse_firmware_list_env(&format!("{env_prefix}ALLOWED_FIRMWARE"))?,
         allowed_rtmr1: list("RTMR1")?,
         allowed_rtmr2: list("RTMR2")?,
         allowed_rtmr3: list("RTMR3")?,
     })
 }
 
-/// An entry the image may leave out. All five lists or none: a partial entry
+/// An entry the image may leave out. The firmware list and all three RTMR lists, or none: a partial entry
 /// is a broken build, not a role to serve with some registers unchecked, and
 /// it is refused even with enforcement off so a debug image cannot hide it.
 fn optional_entry_from_env(role: Role, env_prefix: &str) -> EyreResult<Option<PolicyEntry>> {
     let entry = entry_from_env(role, env_prefix)?;
-    let fields = entry.register_fields();
-    let set = fields.iter().filter(|(_, list)| !list.is_empty()).count();
-    if set == 0 {
-        return Ok(None);
+    let mut missing: Vec<String> = Vec::new();
+    if entry.allowed_firmware.is_empty() {
+        missing.push(format!("{env_prefix}ALLOWED_FIRMWARE"));
     }
-    if set < fields.len() {
-        let missing: Vec<String> = fields
+    missing.extend(
+        entry
+            .rtmr_fields()
             .iter()
             .filter(|(_, list)| list.is_empty())
-            .map(|(label, _)| format!("{env_prefix}ALLOWED_{label}"))
-            .collect();
+            .map(|(label, _)| format!("{env_prefix}ALLOWED_{label}")),
+    );
+    if missing.len() == 4 {
+        return Ok(None);
+    }
+    if !missing.is_empty() {
         bail!(
-            "The {role} allowlist is incomplete: {} unset. Set all five {env_prefix}ALLOWED_* or none.",
+            "The {role} allowlist is incomplete: {} unset. Set {env_prefix}ALLOWED_FIRMWARE and all three {env_prefix}ALLOWED_RTMR* or none.",
             missing.join(", ")
         );
     }
@@ -436,10 +454,9 @@ pub fn log_startup_config(config: &Config) {
     );
     for entry in &config.attestation_policy.entries {
         info!(
-            "Policy entry {}: mrtd={}, rtmr0={}, rtmr1={}, rtmr2={}, rtmr3={}",
+            "Policy entry {}: firmware_pairs={}, rtmr1={}, rtmr2={}, rtmr3={}",
             entry.role,
-            entry.allowed_mrtd.len(),
-            entry.allowed_rtmr0.len(),
+            entry.allowed_firmware.len(),
             entry.allowed_rtmr1.len(),
             entry.allowed_rtmr2.len(),
             entry.allowed_rtmr3.len()
@@ -525,8 +542,7 @@ mod tests {
         vec![
             ("MERO_KMS_BOOTSTRAP", "true".to_string()),
             ("ALLOWED_TCB_STATUSES", "uptodate".to_string()),
-            ("ALLOWED_MRTD", measurement.clone()),
-            ("ALLOWED_RTMR0", measurement.clone()),
+            ("ALLOWED_FIRMWARE", format!("{measurement}:{measurement}")),
             ("ALLOWED_RTMR1", measurement.clone()),
             ("ALLOWED_RTMR2", measurement.clone()),
             ("ALLOWED_RTMR3", measurement),
@@ -586,7 +602,7 @@ mod tests {
             .attestation_policy
             .entry(Role::Node)
             .expect("node entry");
-        assert_eq!(node.allowed_mrtd.len(), 1);
+        assert_eq!(node.allowed_firmware.len(), 1);
         assert_eq!(node.allowed_rtmr3.len(), 1);
         assert!(
             config.attestation_policy.entry(Role::Agent).is_none(),
@@ -598,8 +614,10 @@ mod tests {
     fn agent_env_policy_overrides() -> Vec<(&'static str, String)> {
         let measurement = "cd".repeat(crate::util::MEASUREMENT_BYTES);
         vec![
-            ("AGENT_ALLOWED_MRTD", measurement.clone()),
-            ("AGENT_ALLOWED_RTMR0", measurement.clone()),
+            (
+                "AGENT_ALLOWED_FIRMWARE",
+                format!("{measurement}:{measurement}"),
+            ),
             ("AGENT_ALLOWED_RTMR1", measurement.clone()),
             ("AGENT_ALLOWED_RTMR2", measurement.clone()),
             ("AGENT_ALLOWED_RTMR3", measurement),
@@ -642,14 +660,12 @@ mod tests {
         let _lock = env_lock().lock().expect("env lock");
         let mut overrides = valid_env_policy_overrides();
         overrides.push(("ENFORCE_MEASUREMENT_POLICY", "false".to_string()));
-        overrides.push((
-            "AGENT_ALLOWED_MRTD",
-            "cd".repeat(crate::util::MEASUREMENT_BYTES),
-        ));
+        let cd = "cd".repeat(crate::util::MEASUREMENT_BYTES);
+        overrides.push(("AGENT_ALLOWED_FIRMWARE", format!("{cd}:{cd}")));
         let _guard = apply_string_overrides(overrides);
         let err = Config::from_env_with_image_profile_path("/tmp/nonexistent-kms-profile")
             .expect_err("a partial agent allowlist is a broken build in any profile");
-        assert!(err.to_string().contains("AGENT_ALLOWED_RTMR0"), "{err}");
+        assert!(err.to_string().contains("AGENT_ALLOWED_RTMR1"), "{err}");
     }
 
     #[test]
@@ -668,14 +684,94 @@ mod tests {
         let _lock = env_lock().lock().expect("env lock");
         let mut overrides = valid_env_policy_overrides();
         for (key, value) in &mut overrides {
-            if *key == "ALLOWED_MRTD" {
+            if *key == "ALLOWED_RTMR1" {
                 *value = "zzzz".to_string();
             }
         }
         let _guard = apply_string_overrides(overrides);
         let err = Config::from_env_with_image_profile_path("/tmp/nonexistent-kms-profile")
-            .expect_err("malformed ALLOWED_MRTD should fail");
+            .expect_err("malformed ALLOWED_RTMR1 should fail");
         assert!(err.to_string().contains("expected 48 bytes"));
+    }
+
+    fn load_with(key: &'static str, value: String) -> EyreResult<Config> {
+        let mut overrides = valid_env_policy_overrides();
+        overrides.retain(|(k, _)| *k != key);
+        overrides.push((key, value));
+        let _guard = apply_string_overrides(overrides);
+        Config::from_env_with_image_profile_path("/tmp/nonexistent-kms-profile")
+    }
+
+    #[test]
+    fn from_env_rejects_the_replaced_mrtd_and_rtmr0_variables() {
+        let _lock = env_lock().lock().expect("env lock");
+        let m = valid_measurement_hex();
+        for (old, new) in REPLACED_ENV {
+            let err = load_with(old, m.clone()).expect_err("old variable should refuse startup");
+            let msg = err.to_string();
+            assert!(msg.contains(old) && msg.contains(new), "{msg}");
+        }
+    }
+
+    #[test]
+    fn from_env_parses_firmware_pairs_and_peer_pairs() {
+        let _lock = env_lock().lock().expect("env lock");
+        let (a, b) = ("aa".repeat(48), "bb".repeat(48));
+        let (c, d) = ("cc".repeat(48), "dd".repeat(48));
+        let mut overrides = valid_env_policy_overrides();
+        overrides.retain(|(k, _)| *k != "ALLOWED_FIRMWARE");
+        overrides.push((
+            "ALLOWED_FIRMWARE",
+            format!("{a}:{b}, {}:{d}", c.to_uppercase()),
+        ));
+        overrides.push(("PEER_ALLOWED_FIRMWARE", format!("{c}:{d}")));
+        let _guard = apply_string_overrides(overrides);
+        let config = Config::from_env_with_image_profile_path("/tmp/nonexistent-kms-profile")
+            .expect("pairs should load");
+        let node = config.attestation_policy.entry(Role::Node).expect("node");
+        assert_eq!(node.allowed_firmware.len(), 2);
+        assert_eq!(node.allowed_firmware[1].0.as_str(), c);
+        assert_eq!(config.attestation_policy.peer_firmware.len(), 1);
+    }
+
+    #[test]
+    fn from_env_rejects_malformed_firmware_lists() {
+        let _lock = env_lock().lock().expect("env lock");
+        let (a, b) = ("aa".repeat(48), "bb".repeat(48));
+        let pair = |n: usize| format!("{}:{}", format!("{n:02x}").repeat(48), b);
+        let thirty_three = (0..33).map(pair).collect::<Vec<_>>().join(",");
+        let thirty_two = (0..32).map(pair).collect::<Vec<_>>().join(",");
+        let cases = [
+            ("no colon", a.clone(), "not <mrtd>:<rtmr0>"),
+            ("short side", format!("{a}:abcd"), "expected 48 bytes"),
+            ("non hex", format!("{a}:{}", "zz".repeat(48)), "RTMR0"),
+            ("duplicate", format!("{a}:{b},{a}:{b}"), "duplicate"),
+            ("empty middle", format!("{a}:{b},,{b}:{a}"), "empty element"),
+            ("trailing comma", format!("{a}:{b},"), "empty element"),
+            ("three sides", format!("{a}:{b}:{a}"), "RTMR0"),
+            ("too many", thirty_three, "at most 32"),
+        ];
+        for (what, value, expected) in cases {
+            for key in ["ALLOWED_FIRMWARE", "PEER_ALLOWED_FIRMWARE"] {
+                let err = load_with(key, value.clone())
+                    .expect_err(&format!("{what} in {key} should refuse startup"));
+                assert!(err.to_string().contains(expected), "{what}: {err}");
+            }
+        }
+        load_with("ALLOWED_FIRMWARE", thirty_two).expect("32 pairs is the limit");
+    }
+
+    #[test]
+    fn from_env_rejects_a_node_without_firmware_pairs() {
+        let _lock = env_lock().lock().expect("env lock");
+        let overrides = valid_env_policy_overrides()
+            .into_iter()
+            .filter(|(key, _)| *key != "ALLOWED_FIRMWARE")
+            .collect();
+        let _guard = apply_string_overrides(overrides);
+        let err = Config::from_env_with_image_profile_path("/tmp/nonexistent-kms-profile")
+            .expect_err("a node entry needs firmware pairs");
+        assert!(err.to_string().contains("ALLOWED_FIRMWARE"), "{err}");
     }
 
     #[test]
