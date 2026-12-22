@@ -460,6 +460,13 @@ jobs:
         shell: bash
         run: scripts/ci/tests/log-egress-guard-test.sh
 
+      # The daily release log check says so when a signed release, its run, its
+      # commit or its Rekor entry is gone.
+      - name: Check the release log check finds what disappeared
+        id: release_log_test
+        shell: bash
+        run: python3 scripts/ci/tests/release-log-test.py
+
       - name: Summarize lint outcomes
         if: ${{ always() }}
         run: |
@@ -506,6 +513,7 @@ jobs:
             --checks-line "- image build inputs pinned by sha256: ${{ steps.build_inputs_pinned_test.outcome }}" \
             --checks-line "- release signs only the inference allowlists: ${{ steps.kms_inference_policy_signing_test.outcome }}" \
             --checks-line "- logs leave only through the egress guard: ${{ steps.log_egress_guard_test.outcome }}" \
+            --checks-line "- release log check finds what disappeared: ${{ steps.release_log_test.outcome }}" \
             --result-line "- Job status: ${{ job.status }}" \
             --result-line "- ${result_line}" \
             --artifacts-line "- n/a" \
