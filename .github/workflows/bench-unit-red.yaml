@@ -26,7 +26,7 @@ jobs:
             if out="$($T 2>&1)"; then echo "GREEN $2"; bad=1; else echo "RED $2 | $(grep -E '^FAIL:|Error|sees more|can write|NAMESPACE|Failed at' <<<"$out" | cut -c1-150 | tail -3 | tr '\n' ';')"; fi
             git checkout -q .
           }
-          red $U '/^TemporaryFileSystem/d'
+          red $U '/^RootDirectory/d'
           red $U '/^BindPaths/d'
           red $U '/^BindReadOnlyPaths=.run/d'
           red $U 's# /etc/ssl##'
