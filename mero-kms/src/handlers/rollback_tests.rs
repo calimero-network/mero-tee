@@ -10,7 +10,9 @@ use libp2p_identity::Keypair;
 use tower::util::ServiceExt;
 
 use crate::backend::{test_tdx_backend, Root, TdxBackend, KEY_LEN};
-use crate::counters::{session_key_info, Counters};
+use crate::counters::{
+    session_key_info, ClusterCounters, Counters, Entry, MAX_COUNTER_NODES_PER_CLUSTER,
+};
 use crate::handlers::{create_router, create_router_with};
 use crate::peers::Peers;
 use crate::test_util::read_json_body;
@@ -520,6 +522,26 @@ async fn successors_catch_up_on_writes_made_before_they_were_reachable() {
             );
         }
     }
+}
+
+/// Two nodes that raise at once through different replicas can take a full
+/// cluster past its limit in the replicas' combined view.
+#[tokio::test]
+async fn a_cluster_past_its_limit_leaves_the_counters_readable() {
+    let cluster = Named::form(3).await;
+    assert!(cluster.all_read().await);
+    let full = MAX_COUNTER_NODES_PER_CLUSTER as u64;
+    for (replica, first) in cluster.served.iter().zip([0, 1]) {
+        let nodes = (first..first + full).map(|node| (node, Entry::default()));
+        replica.counters.hold(
+            "full",
+            ClusterCounters {
+                epoch: 0,
+                nodes: nodes.collect(),
+            },
+        );
+    }
+    assert!(cluster.all_read().await);
 }
 
 #[tokio::test]

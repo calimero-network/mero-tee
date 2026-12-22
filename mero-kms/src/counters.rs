@@ -115,6 +115,17 @@ fn merge_map(into: &mut CounterMap, from: &CounterMap) -> Result<(), ServiceErro
     Ok(())
 }
 
+/// `merge_map`, leaving out each cluster that is refused.
+#[expect(clippy::unnecessary_wraps, reason = "used in place of merge_map")]
+fn merge_what_fits(into: &mut CounterMap, from: &CounterMap) -> Result<(), ServiceError> {
+    for (path, counters) in from {
+        if let Err(e) = merge_cluster(into, path, counters) {
+            warn!(%path, "Did not merge a cluster's counters: {e}");
+        }
+    }
+    Ok(())
+}
+
 fn merge_cluster(
     into: &mut CounterMap,
     path: &str,
@@ -523,11 +534,16 @@ impl Counters {
                 self.majority()
             )));
         }
+        // One cluster past its limit must not keep the others from catching up.
+        let merge = match key_path {
+            Some(_) => merge_map,
+            None => merge_what_fits,
+        };
         for answer in ready {
-            merge_map(&mut view, &answer.counters)?;
+            merge(&mut view, &answer.counters)?;
         }
         // Keep what the majority knew: a later read here starts from it.
-        merge_map(&mut self.lock().map, &view)?;
+        merge(&mut self.lock().map, &view)?;
         Ok(view)
     }
 
@@ -668,6 +684,11 @@ impl Counters {
     }
 
     #[cfg(test)]
+    pub(crate) fn hold(&self, key_path: &str, counters: ClusterCounters) {
+        let _ = self.lock().map.insert(key_path.to_owned(), counters);
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_formed(&self) -> bool {
         self.lock().formed
     }
@@ -775,6 +796,23 @@ mod tests {
         }
         assert!(merge_cluster(&mut map, "new", &ClusterCounters::default()).is_err());
         assert!(merge_cluster(&mut map, "0", &ClusterCounters::default()).is_ok());
+    }
+
+    #[test]
+    fn a_cluster_past_its_limit_does_not_hold_back_the_others() {
+        let nodes = |range: std::ops::Range<u64>| ClusterCounters {
+            epoch: 0,
+            nodes: range.map(|node| (node, entry(0, 1))).collect(),
+        };
+        let limit = MAX_COUNTER_NODES_PER_CLUSTER as u64;
+        let mut mine = CounterMap::from([("a".to_owned(), nodes(0..limit))]);
+        let theirs = CounterMap::from([
+            ("a".to_owned(), nodes(1..limit + 1)),
+            ("b".to_owned(), nodes(0..1)),
+        ]);
+        merge_what_fits(&mut mine, &theirs).unwrap();
+        assert_eq!(mine["a"], nodes(0..limit), "refused whole");
+        assert_eq!(mine["b"], nodes(0..1));
     }
 
     #[test]
