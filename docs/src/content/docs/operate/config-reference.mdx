@@ -287,9 +287,21 @@ files to a bucket. The node holds no cloud credential:
 A finished file is a regular file whose name does not start with `.` or end in
 `.tmp` and that has not changed for 5 seconds. Links are never followed. The
 helper deletes nothing. With over 100,000 files in the directory it reports an
-error and goes on, oldest files first. New files wait only while 300,000
+error and goes on, oldest files first. New files wait only while 200,000
 uploaded ones are still there. It reads at most 64 MiB/s, and each file twice,
 so one leaves at half that.
+
+Some files are left out, which is an error for as long as they are there:
+
+- **over 300 GiB**, alone or as a `.snap` with its `.manifest`: mdma gives no
+  link for it. So a real backup of that size is **not** copied off the machine.
+- one merod could not find again in `state.json`: its name is not UTF-8, its
+  path takes over 240 bytes there, or its time does not fit in 63 bits.
+
+An entry under `done` in `state.json` says which bytes were read from the disk
+and confirmed in the bucket, not that merod wrote them: the host can change the
+backup disk. After a bucket change that could not be written there yet, the
+entries for the old bucket stay for up to 7 days.
 
 mdma alerts when a node stops reporting, when a file waits or an error lasts,
 when a waiting file disappears, and when the backup disk is nearly full. It

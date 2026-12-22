@@ -43,6 +43,9 @@ SETTLE_SECONDS = 5  # merod writes some files in place: one still changing is le
 # wrote once, and one it replaced for the 35 days it must stay restorable.
 REFRESH_SECONDS = 7 * 86400
 BATCH_BYTES = 256 * 2**20
+BATCH_FILES = 10_000
+# Of one file, or a snapshot with its manifest: mdma gives no link above 300 GiB, for the whole tar.
+MAX_BYTES = 300 * 2**30 - 2**20
 CHUNK = 2**20
 # Each file is read twice, once for its checksum, so it leaves at half this rate.
 # That is still more than a day's limit in mdma, and leaves merod most of the disk.
@@ -51,7 +54,10 @@ REPORT_SECONDS = 300  # a report this often also while one large file is on its 
 LOST_SECONDS = 3600  # how long a file lost before its upload stays an error: mdma's alert needs 30 minutes
 MANY_FILES = 100_000  # an error from here on: merod is not removing what it should
 MAX_WAITING = 50_000
-MAX_DONE = 300_000  # merod reads at most 64 MiB of STATE_FILE, and this unit has a MemoryMax
+MAX_FOLDERS = 100_000  # waiting to be read: merod makes one for each app
+# merod reads at most 64 MiB of STATE_FILE, and this unit has a MemoryMax.
+MAX_DONE = 200_000
+MAX_PATH = 240  # as written there, quotes included: merod's longest is 194
 HTTP_TIMEOUT_SECONDS = 60
 STATE_FORMAT = 1  # merod removes nothing for a number it does not know
 MAX_ANSWER_BYTES = 65536
@@ -110,10 +116,19 @@ def finished(info, now):
     return [info.st_size, info.st_mtime_ns] if stat.S_ISREG(info.st_mode) and settled else None
 
 
-def scan(root, now, unreadable):
+def listable(path, seen):
+    """Whether STATE_FILE can name the file so that merod can read it: not a name that is no UTF-8."""
+    try:
+        path.encode()
+    except UnicodeEncodeError:
+        return False
+    return len(json.dumps(path)) <= MAX_PATH and 0 <= seen[1] < 2**63
+
+
+def scan(root, now, errors):
     """Each finished file under `root`: its relative path, [size, mtime_ns], and the same of its other half.
 
-    A snapshot and its manifest are halves of one backup. Paths that cannot be read are added to `unreadable`."""
+    A snapshot and its manifest are halves of one backup. What is wrong with others is added to `errors`."""
     folders = [""]
     while folders:
         folder = folders.pop()
@@ -130,32 +145,39 @@ def scan(root, now, unreadable):
                         except FileNotFoundError:
                             continue
                         except OSError:
-                            unreadable.add(path)
+                            errors.add("file-unreadable")
                             continue
                         if stat.S_ISDIR(info.st_mode):
-                            folders.append(path)
+                            if listable(path, [0, 0]) and len(folders) < MAX_FOLDERS:
+                                folders.append(path)
+                            else:
+                                errors.add("file-unreadable")
                         elif seen := finished(info, now):
-                            yield path, seen, other_half(fd, name, now)
+                            if listable(path, seen):
+                                yield path, seen, other_half(fd, path, now)
+                            else:
+                                errors.add("file-unreadable")
             finally:
                 os.close(fd)
         except OSError as error:
             if not folder:
                 raise Failed("backup-dir-unreadable") from error
             if not isinstance(error, FileNotFoundError):
-                unreadable.add(folder)
+                errors.add("file-unreadable")
 
 
-def other_half(fd, name, now):
-    if name.endswith(SNAPSHOT):
-        other = name + MANIFEST
-    elif name.endswith(SNAPSHOT + MANIFEST):
-        other = name.removesuffix(MANIFEST)
+def other_half(fd, path, now):
+    if path.endswith(SNAPSHOT):
+        other = path + MANIFEST
+    elif path.endswith(SNAPSHOT + MANIFEST):
+        other = path.removesuffix(MANIFEST)
     else:
         return None
     try:
-        return finished(os.stat(other, dir_fd=fd, follow_symlinks=False), now)
+        seen = finished(os.stat(other.rpartition("/")[2], dir_fd=fd, follow_symlinks=False), now)
     except OSError:
         return None
+    return seen if seen and listable(other, seen) else None
 
 
 def tar_stream(root, batch):
@@ -357,6 +379,8 @@ class Uploader:
         """The longest-waiting files that fit in one object; a larger file goes alone."""
         batch, total, room = {}, 0, MAX_DONE - len(self.done)
         for _, _, files in self.waiting:
+            if batch and len(batch) + len(files) > BATCH_FILES:
+                break
             new = sum(path not in self.done for path in files)
             if any(path in self.skipped for path in files) or new > max(0, room):
                 continue
@@ -395,8 +419,9 @@ class Uploader:
                 raise
             confirmed = False
         if confirmed:
-            self.done |= {path: [*seen, sent["at"]] for path, seen in files.items()}
             now = time.time()
+            at = min(sent["at"], int(now))  # the clock may have been set back since
+            self.done |= {path: [*seen, at] for path, seen in files.items()}
             self.waiting = [w for w in self.waiting if self.since(w[1], w[2][w[1]], now) is not None]
         self.inflight = None
         # merod may remove a file once an earlier upload of it was confirmed.
@@ -422,7 +447,7 @@ class Uploader:
 
     def look(self):
         """Read the backup directory: what waits the longest, and what is wrong with it."""
-        now, unreadable, count, here = time.time(), set(), 0, set()
+        now, errors, count, here = time.time(), set(), 0, set()
         inflight = self.inflight["files"] if self.inflight else {}
         self.expected |= {
             path
@@ -432,7 +457,7 @@ class Uploader:
         }
         self.waiting, self.more, self.held = [], math.inf, math.inf
         full = self.full()
-        for path, seen, other in scan(self.root, now, unreadable):
+        for path, seen, other in scan(self.root, now, errors):
             count += 1
             if path in self.done:
                 here.add(hash(path))  # not the path, of which there may be MAX_DONE
@@ -445,7 +470,10 @@ class Uploader:
                 files[path + MANIFEST] = other
             elif other and self.since(path.removesuffix(MANIFEST), other, now) is not None:
                 continue  # goes with its snapshot
-            if None in files.values() or (full and path not in self.done) or not self.skipped.isdisjoint(files):
+            large = None not in files.values() and sum(half[0] for half in files.values()) > MAX_BYTES
+            if large:
+                errors.add("file-too-large")
+            if large or None in files.values() or (full and path not in self.done) or not self.skipped.isdisjoint(files):
                 self.held = min(self.held, since)
                 continue
             self.waiting.append((since, path, files))
@@ -458,8 +486,8 @@ class Uploader:
             self.more = min(self.more, self.held)
         if count > MANY_FILES:
             self.error = "too-many-files"
-        if unreadable:
-            self.error = "file-unreadable"
+        if errors:
+            self.error = min(errors)
         found = {path for _, _, files in self.waiting for path in files}
         missing = {path for path in self.expected if path not in found}
         self.expected = {path for path in missing if not self.gone(path)}

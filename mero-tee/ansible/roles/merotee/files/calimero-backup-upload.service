@@ -41,5 +41,8 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 NoNewPrivileges=yes
+# That privilege also opens any file of a mounted disk by its handle, past the root folder.
+SystemCallFilter=~open_by_handle_at
+SystemCallErrorNumber=EPERM
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 LimitCORE=0
