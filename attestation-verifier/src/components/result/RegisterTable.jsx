@@ -29,6 +29,7 @@ export function RegisterTable({ registers, sources, expectedLabel, actualLabel =
                 {!compact && <td className="muted small">{info.meaning}</td>}
                 <td className="hex">
                   {expected || <span className="muted">none published</span>}
+                  {r.unpaired && <span className="sub">listed, but not as this MRTD and RTMR0 pair</span>}
                   {more > 0 && <span className="sub">or one of {more} other allowed value{more > 1 ? 's' : ''}</span>}
                 </td>
                 <td className={`hex${r.match ? '' : ' hex--diff'}`}>

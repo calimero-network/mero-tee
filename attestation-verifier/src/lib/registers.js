@@ -33,14 +33,36 @@ export function allowlistOf(policy, reg, kind) {
   return null;
 }
 
-/** Each register of `measurements` against `policy`'s list for it. */
+const isRegisterValue = (v) => typeof v === 'string' && /^[0-9a-f]{96}$/i.test(v);
+
+/** The policy's firmware (MRTD, RTMR0) pairs: null when it predates them, none when malformed. */
+function firmwarePairsOf(policy, kind) {
+  const list = policy?.[kind === 'kms' ? 'kms_allowed_firmware' : 'allowed_firmware'];
+  if (list === undefined) return null;
+  const wellFormed = Array.isArray(list) && list.length <= 32
+    && list.every((p) => isRegisterValue(p?.mrtd) && isRegisterValue(p?.rtmr0));
+  if (!wellFormed) return [];
+  const pairs = list.map((p) => ({ mrtd: p.mrtd.toLowerCase(), rtmr0: p.rtmr0.toLowerCase() }));
+  return new Set(pairs.map((p) => p.mrtd + p.rtmr0)).size === pairs.length ? pairs : [];
+}
+
+/** Each register of `measurements` against `policy`'s list for it, MRTD and RTMR0 as one pair. */
 export function compareRegisters(measurements, policy, kind) {
-  return REGISTERS.map((reg) => {
+  const pairs = firmwarePairsOf(policy, kind);
+  const rows = REGISTERS.map((reg) => {
     const actual = normHex(measurements?.[reg]) || null;
-    const allowed = (allowlistOf(policy, reg, kind) || []).map(normHex).filter(Boolean);
+    const listed = pairs && (reg === 'mrtd' || reg === 'rtmr0')
+      ? [...new Set(pairs.map((p) => p[reg]))]
+      : allowlistOf(policy, reg, kind) || [];
+    const allowed = listed.map(normHex).filter(Boolean);
     const match = Boolean(actual) && allowed.includes(actual);
-    return { reg, actual, allowed, match };
+    return { reg, actual, allowed, match, unpaired: false };
   });
+  const [mrtd, rtmr0] = rows;
+  if (pairs && mrtd.match && rtmr0.match && !pairs.some((p) => p.mrtd === mrtd.actual && p.rtmr0 === rtmr0.actual)) {
+    for (const row of [mrtd, rtmr0]) Object.assign(row, { match: false, unpaired: true });
+  }
+  return rows;
 }
 
 /** Profiles whose lists hold every register of `measurements`. */
