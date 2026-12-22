@@ -97,6 +97,30 @@ COSIGN_FAIL=1 assemble "an earlier release that does not verify" refused 3 4
 
 assemble "a probe pair that is not hex" refused 3 4 "jq '.policy.allowed_rtmr0 = [\"abc\"]' artifacts/measurement-policy-candidates-debug.json > c.json && mv c.json artifacts/measurement-policy-candidates-debug.json"
 
+# The post-release check of a booted node against the published policy. Releases
+# published before pairs have one MRTD and one RTMR0.
+CHECK="${REPO_ROOT}/scripts/release/check-node-probe-published.py"
+jq -n --arg m "$(hex 1)" --arg r "$(hex 2)" '{policy: {allowed_tcb_statuses: ["uptodate"], allowed_mrtd: [$m], allowed_rtmr0: [$r], allowed_rtmr1: [$m], allowed_rtmr2: [$m]}}' > "${TMP}/probe.json"
+# check <want> <name> [jq edit of the debug profile of a legacy published release]
+check() {
+  local got=refused
+  jq --arg m "$(hex 1)" --arg r "$(hex 2)" '{profiles: {debug: {allowed_tcb_statuses: ["uptodate"], allowed_mrtd: [$m], allowed_rtmr0: [$r], allowed_rtmr1: [$m], allowed_rtmr2: [$m]}}} | .profiles.debug |= ('"${3:-.}"')' <<< '{}' >| "${TMP}/published.json"
+  python3 "${CHECK}" debug "${TMP}/probe.json" "${TMP}/published.json" >/dev/null 2>&1 && got=accepted
+  report "$1" "${got}" "post-release check: $2"
+}
+# shellcheck disable=SC2016 # jq edits, not shell
+{
+check accepted "a release published before pairs"
+check accepted "the probed pair listed" '.allowed_firmware = [{mrtd: $m, rtmr0: $r}]'
+check refused "the probed pair not listed" '.allowed_firmware = [{mrtd: $r, rtmr0: $m}]'
+check refused "an empty pair list" '.allowed_firmware = []'
+check refused "a null pair list" '.allowed_firmware = null'
+check refused "a short value in a pair" '.allowed_firmware = [{mrtd: $m, rtmr0: "ab"}]'
+check refused "a pair without rtmr0" '.allowed_firmware = [{mrtd: $m}]'
+check refused "no pairs and two MRTDs" '.allowed_mrtd += [$r]'
+check refused "other measurements" '.allowed_rtmr1 = [$r]'
+}
+
 if [[ "${failures}" -gt 0 ]]; then
   echo "${failures} check(s) failed"
   exit 1
