@@ -1,0 +1,35 @@
+name: bench-unit-red
+on:
+  push:
+    branches: [bench/backup-unit-red]
+permissions:
+  contents: read
+jobs:
+  red:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          T=scripts/ci/tests/backup-upload-unit-test.sh
+          U=mero-tee/ansible/roles/merotee/files/calimero-backup-upload.service
+          I=mero-tee/ansible/roles/merotee/templates/calimero-init.sh.j2
+          $T
+          bad=0
+          red() { # FILE SED
+            sed -i "$2" "$1"
+            git diff --quiet && { echo "NO CHANGE $2"; bad=1; }
+            if out="$($T 2>&1)"; then echo "GREEN $2"; bad=1; else echo "RED $2 | $(grep -m1 FAIL <<<"$out")"; fi
+            git checkout -q .
+          }
+          red $U '/^TemporaryFileSystem/d'
+          red $U '/^BindPaths/d'
+          red $U '/^LoadCredential/d'
+          red $U '/^ProtectSystem/d'
+          red $U 's/^CapabilityBoundingSet=.*/CapabilityBoundingSet=nonsense/'
+          red $I 's/there is nothing to upload"/x"; true/; s/^  \[\[ -n "$BACKUP_DIR" \]\] .$/  true \\/'
+          red $I 's/^  \[\[ "$BACKUP_UPLOAD_URL" =~ .*/  true \\/'
+          red $I '/start --no-block calimero-backup-upload/d'
+          exit $bad
