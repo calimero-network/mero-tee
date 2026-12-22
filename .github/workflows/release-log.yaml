@@ -1,0 +1,107 @@
+name: Release log
+
+# Keeps copies of every signed node and KMS release, and checks each day that nothing
+# we signed has disappeared (scripts/release-log/release_log.py). It runs after
+# a release, never inside it: an outage here cannot stop or change a release.
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_run:
+    workflows: ["Release mero-tee", "Release mero-kms"]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-log
+  cancel-in-progress: false
+
+jobs:
+  keep:
+    name: Record
+    if: ${{ github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # pushes to the release-records branch
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          persist-credentials: false
+
+      # The branch is only ever added to: a push that is not a fast-forward fails.
+      - name: Record signed files and runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          records="${RUNNER_TEMP}/records"
+          git init -q -b release-records "${records}"
+          found="$(git ls-remote "${remote}" refs/heads/release-records)"
+          if [[ -n "${found}" ]]; then
+            git -C "${records}" fetch -q "${remote}" release-records
+            git -C "${records}" reset -q --hard FETCH_HEAD
+          fi
+          python3 scripts/release-log/release_log.py record --records "${records}"
+          git -C "${records}" add -A
+          if git -C "${records}" diff --cached --quiet; then
+            echo "Nothing new to record."
+            exit 0
+          fi
+          git -C "${records}" \
+            -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Record signed releases and runs"
+          git -C "${records}" push -q "${remote}" release-records
+
+  check:
+    name: Check nothing disappeared
+    needs: keep
+    if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      issues: write # one issue while something is missing
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          persist-credentials: false
+
+      - name: Fetch the records
+        run: |
+          set -euo pipefail
+          remote="https://github.com/${GITHUB_REPOSITORY}.git"
+          if ! git clone -q --depth 1 -b release-records "${remote}" "${RUNNER_TEMP}/records"; then
+            echo "::error::Could not fetch the release-records branch."
+            exit 1
+          fi
+
+      - name: Check every signed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          report="${RUNNER_TEMP}/report.md"
+          python3 scripts/release-log/release_log.py check \
+            --records "${RUNNER_TEMP}/records" --report "${report}"
+          status=$?
+          [[ -f "${report}" ]] && cat "${report}" >> "${GITHUB_STEP_SUMMARY}"
+          # 1 is a finding, and gets a public issue. 2 is a service that did not
+          # answer, and is only a red run.
+          if [[ "${status}" -eq 1 && -f "${report}" ]]; then
+            python3 scripts/release-log/report_issue.py --report "${report}" \
+              --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          fi
+          exit "${status}"

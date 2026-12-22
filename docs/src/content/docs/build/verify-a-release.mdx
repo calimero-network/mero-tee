@@ -180,6 +180,48 @@ and `ita_claims`. With `nonce_b64` the `report_data` inside the quote must start
 nonce; without it the verifier cannot vouch that the quote is fresh. The
 authenticity and measurement checks run either way.
 
+## Check that nothing disappeared
+
+Every node and KMS image we sign is recorded in [Rekor](https://docs.sigstore.dev/logging/overview/),
+a public log nobody can edit. That alone would not tell you if we signed a bad
+image, used it, and then deleted its release or source. This check does:
+
+```bash
+export GH_TOKEN=<any GitHub token>   # public data, but GitHub limits anonymous requests
+git clone -b release-records https://github.com/calimero-network/mero-tee records
+python3 scripts/release-log/release_log.py check --records records
+```
+
+It covers every node and KMS release since 2.3.109, the oldest node release a client
+accepts:
+
+| It checks | So this is visible |
+| --- | --- |
+| The release workflow's run numbers have no gap | A deleted run |
+| Every run that signed an image has its public release | A deleted or unpublished release |
+| No version was signed twice | A second image under a public version |
+| Every release matches its Rekor entry, signed by our release workflow on `master` | A replaced file |
+| The commit in that entry is on `master` | A deleted or rewritten commit |
+| The merod it bundles was built by core's release workflow from its tagged commit | A merod built elsewhere, or deleted source |
+| Releases match their copy on the `release-records` branch | A change since publication |
+
+`release-log.yaml` keeps the copies and runs the check every day and after every
+release. A finding fails the run and opens a public issue. Known exceptions, each
+with its reason, are listed in `scripts/release-log/config.json`, in public.
+A release gets 24 hours to publish.
+
+It has limits:
+
+- The copies are on GitHub, where our administrators could delete them. Keep your
+  own clone of `release-records`, and pass it to `--records`, to compare against.
+- It reads the workflow's runs, not all of Rekor, which cannot be searched by
+  workflow. An image signed by a second
+  signing step added to the workflow is not found. That change would be a public
+  commit on `master`.
+- It does not check certificate chains; the scripts above and every node do.
+- It shows that the source is public. It does not show that the source is good, or
+  that building it again gives the same image.
+
 ## Next steps
 
 - [Getting Started](/build/getting-started/) — build and run the KMS and verifier
