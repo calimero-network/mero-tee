@@ -1,0 +1,205 @@
+"""Runs the real calimero-backup-upload.service against the stand-in: run.py SCENARIO (as root).
+
+The limits were fixed before the first run of this version. A miss is reported as MISS, never dropped.
+Changed since the version before: the helper now limits itself to 64 MiB/s and reads each file twice, so a
+large file has to leave at about 33.5 MB/s, no faster, instead of at least 100 MB/s.
+"""
+import hashlib, json, os, random, subprocess, sys, threading, time, urllib.request
+
+LIMITS = {  # metric: (largest allowed, unit)
+    "large": {"mb_per_s_min": 30, "mb_per_s": 35, "rss_mb": 128, "lost": 0, "doubled": 0},
+    "quiet": {"cpu_percent": 1, "rss_mb": 128, "wait_p99_s": 75, "uploads_per_min": 1, "lost": 0, "doubled": 0},
+    "normal": {"cpu_percent": 5, "rss_mb": 128, "wait_p99_s": 75, "uploads_per_min": 1, "lost": 0, "doubled": 0},
+    "busy": {"cpu_percent": 25, "rss_mb": 128, "wait_p99_s": 90, "uploads_per_min": 3, "lost": 0, "doubled": 0},
+    "outage": {"catch_up_s": 300, "rss_mb": 128, "lost": 0, "doubled": 0},
+    "long": {"upload_s_min": 1000, "longest_silence_s": 360, "rss_mb": 128, "lost": 0},
+    "files100k": {"rss_mb": 256, "restarts": 0, "too_many_reported_min": 0, "too_many_reported": 0, "lost": 0, "doubled": 0},
+    "files250k": {"rss_mb": 448, "restarts": 0, "too_many_reported_min": 1, "one_more_uploaded": 0, "lost": 0, "doubled": 0},
+    "kill": {"lost": 0, "doubled": 0},
+}
+KIB, MIB = 1024, 1024 * 1024
+UNIT = "calimero-backup-upload"
+BLOCK = os.urandom(MIB)
+written = {}  # path|sha256 -> when it was finished
+
+
+def sh(*args):
+    return subprocess.run(args, check=True, capture_output=True, text=True).stdout
+
+
+def ask(path):
+    return urllib.request.urlopen(f"http://127.0.0.1:9000/{path}").read()
+
+
+def write(path, size):
+    full = f"/backup/{path}"
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    digest, left, first = hashlib.sha256(), size, os.urandom(16)
+    with open(full + ".tmp", "wb") as f:
+        while left:
+            piece = (first + BLOCK)[: min(MIB, left)]
+            first = b""
+            f.write(piece)
+            digest.update(piece)
+            left -= len(piece)
+    os.replace(full + ".tmp", full)
+    written[f"{path}|{digest.hexdigest()}"] = time.time()
+
+
+def minute(n, apps, size):
+    for a in range(apps):
+        write(f"app{a}/{n:020}.7.snap", size)
+        write(f"app{a}/{n:020}.7.snap.manifest", KIB)
+
+
+def every_minute(minutes, step):
+    start = time.time()
+    for n in range(minutes):
+        step(n)
+        time.sleep(max(0, start + 60 * (n + 1) - time.time()))
+
+
+def stats():
+    return json.loads(ask("stats"))
+
+
+def confirmed(s):
+    return {m for m, at in s["files"].items() if any(at)}
+
+
+def wait_all(limit):
+    end = time.time() + limit
+    while time.time() < end and set(written) - confirmed(stats()):
+        time.sleep(1)
+
+
+rss = [0]
+
+
+def watch():
+    while True:
+        try:
+            pid = sh("systemctl", "show", "-p", "MainPID", "--value", UNIT).strip()
+            for line in open(f"/proc/{pid}/status"):
+                if line.startswith("VmHWM"):
+                    rss[0] = max(rss[0], int(line.split()[1]) / KIB)
+        except Exception:
+            pass
+        time.sleep(0.5)
+
+
+def cpu():
+    return int(sh("systemctl", "show", "-p", "CPUUsageNSec", "--value", UNIT)) / 1e9
+
+
+name = sys.argv[1]
+out = {}
+threading.Thread(target=watch, daemon=True).start()
+if name == "large":
+    write("app/big", 4096 * MIB)
+    time.sleep(6)
+    began = time.time()
+    sh("systemctl", "start", UNIT)
+    wait_all(300)
+    s = stats()
+    took = max(at for v in s["files"].values() for at in v) - began
+    out = {"file_mb": 4096 * MIB / 1e6, "upload_s": took, "mb_per_s": 4096 * MIB / 1e6 / took, "cpu_s": cpu()}
+elif name == "long":  # a sparse file, over 15 minutes on its way
+    size = 32 * 1024 * MIB
+    with open("/backup/big", "wb") as f:
+        f.truncate(size)
+    time.sleep(6)
+    began = time.time()
+    sh("systemctl", "start", UNIT)
+    while not any(any(at) for at in stats()["files"].values()) and time.time() < began + 2400:
+        time.sleep(1)
+    times = [began] + [r["at"] for r in json.loads(ask("reports"))]
+    written[next(iter(stats()["files"]), "big")] = began
+    out = {"file_mb": size / 1e6, "upload_s": times[-1] - began, "cpu_s": cpu(), "reports": len(times) - 1,
+           "longest_silence_s": max(b - a for a, b in zip(times, times[1:]))}
+elif name.startswith("files"):  # small files with names as long as merod's
+    count = int(name[5:-1]) * 1000
+    folder = "/backup/" + "app-" * 8
+    os.makedirs(folder)
+    began = time.time()
+    for n in range(count):
+        body = b"%064d" % n
+        path = f"{'app-' * 8}/{n:020}.7.{n:064x}"
+        with open(f"/backup/{path}", "wb") as f:
+            f.write(body)
+        written[f"{path}|{hashlib.sha256(body).hexdigest()}"] = time.time()
+    time.sleep(6)
+    sh("systemctl", "start", UNIT)
+    while len(confirmed(stats())) < count and time.time() < began + 900:
+        time.sleep(5)
+    time.sleep(70)
+    before = cpu()
+    time.sleep(60)
+    idle = 100 * (cpu() - before) / 60
+    sh("systemctl", "restart", UNIT)  # reads its whole state back
+    time.sleep(75)
+    said = [r["error"] for r in json.loads(ask("reports"))]
+    out = {"cpu_percent_idle": idle, "too_many_reported": int("too-many-files" in said),
+           "state_mb": os.path.getsize("/mnt/data/backup-upload/state.json") / 1e6}
+    if count == 250_000:
+        with open("/backup/one-more", "wb") as f:
+            f.write(b"x")
+        os.utime("/backup/one-more", (1, 1))
+        time.sleep(70)
+        out["one_more_uploaded"] = int(any(m.startswith("one-more|") for m in stats()["files"]))
+        out["last_error_is_too_many"] = int(json.loads(ask("reports"))[-1]["error"] == "too-many-files")
+    out["restarts"] = int(sh("systemctl", "show", "-p", "NRestarts", "--value", UNIT))
+elif name in ("quiet", "normal", "busy"):
+    apps, size, every = {"quiet": (2, 64 * KIB, 5), "normal": (50, 256 * KIB, 1), "busy": (1000, 512 * KIB, 1)}[name]
+    sh("systemctl", "start", UNIT)
+    minutes, began = 10, time.time()
+    every_minute(minutes, lambda n: n % every or minute(n, apps, size))
+    out = {"cpu_percent": 100 * cpu() / (time.time() - began), "mb_per_min": apps * (size + KIB) / every / 1e6}
+    out["uploads_per_min"] = len(stats()["puts"]) / minutes
+    out["dollars_per_month"] = out["uploads_per_min"] * 43800 * 0.005 / 1000
+    wait_all(180)
+elif name == "outage":
+    sh("systemctl", "start", UNIT)
+    began = time.time()
+    every_minute(2, lambda n: minute(n, 50, 256 * KIB))
+    ask("down")
+    before = len(stats()["puts"])
+    every_minute(60, lambda n: minute(2 + n, 50, 256 * KIB))
+    missing = len(set(written) - confirmed(stats()))
+    out = {"waiting_files": missing, "puts_while_down": len(stats()["puts"]) - before, "cpu_percent_down": 100 * cpu() / (time.time() - began)}
+    ask("up")
+    up = time.time()
+    wait_all(900)
+    out["catch_up_s"] = time.time() - up
+    out["uploads_to_catch_up"] = len(stats()["puts"]) - before - out["puts_while_down"]
+elif name == "kill":
+    sh("systemctl", "start", UNIT)
+    kills, end = 0, time.time() + 300
+    n = 0
+    while time.time() < end:
+        if n < 200 and random.random() < 0.6:
+            write(f"app{n % 9}/{n:020}", random.randint(1, 4) * MIB)
+            n += 1
+        time.sleep(random.uniform(0.05, 3))
+        if subprocess.run(["systemctl", "kill", "-s", "KILL", UNIT], capture_output=True).returncode == 0:
+            kills += 1
+    wait_all(240)
+    out = {"kills": kills, "uploads_cut_short": stats()["broken"]}
+
+s = stats()
+wait = sorted(min(filter(None, at)) - written[m] for m, at in s["files"].items() if any(at) and m in written)
+out |= {
+    "files": len(written), "objects": s["objects"], "bucket_mb": s["bytes"] / 1e6,
+    "lost": len(set(written) - confirmed(s)), "doubled": sum(len(at) > 1 for at in s["files"].values()),
+    "wait_p50_s": wait[len(wait) // 2], "wait_p99_s": wait[int(0.99 * (len(wait) - 1))], "wait_max_s": wait[-1],
+    "rss_mb": rss[0], "cgroup_peak_mb": int(sh("systemctl", "show", "-p", "MemoryPeak", "--value", UNIT)) / 1e6,
+}
+lines = [f"### {name}", "", "| measure | value | limit | |", "| --- | --- | --- | --- |"]
+for key, value in out.items():
+    limit = LIMITS[name].get(key)
+    low = LIMITS[name].get(f"{key}_min")
+    verdict = "" if limit is None and low is None else ("pass" if (limit is None or value <= limit) and (low is None or value >= low) else "MISS")
+    bound = " and ".join([f"at least {low}"] * (low is not None) + [f"at most {limit}"] * (limit is not None))
+    lines.append(f"| {key} | {value:.4g} | {bound} | {verdict} |")
+print("\n".join(lines))
+open(os.environ["GITHUB_STEP_SUMMARY"], "a").write("\n".join(lines) + "\n")
