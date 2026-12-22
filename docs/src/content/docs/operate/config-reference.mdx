@@ -264,7 +264,8 @@ With **`backup-upload-url`** set too, `calimero-backup-upload.service`
 files to a bucket. The node holds no cloud credential:
 
 1. Once a minute it packs every finished file not uploaded yet into one tar (a
-   new object starts at 256 MiB) and asks mdma for a link, signing the request
+   new object starts at 256 MiB, and a `.snap` goes only together with its
+   `.manifest`) and asks mdma for a link, signing the request
    with the node's TLS key, which mdma has checked against the node's quote.
 2. The link creates one new object, of exactly that size and MD5. It cannot
    read, replace or delete anything.
@@ -272,7 +273,8 @@ files to a bucket. The node holds no cloud credential:
    read the object back. Until then it is retried, also across restarts; merod
    never waits for it.
 4. Every file still in the directory is uploaded again after 7 days, so the
-   bucket's 45-day expiry never takes the only copy of one merod wrote once.
+   bucket's 45-day expiry never takes the only copy of one merod wrote once. A
+   node given another mdma or bucket uploads everything to it from the start.
 
 | Metadata key | Value | When absent |
 | --- | --- | --- |
@@ -280,8 +282,15 @@ files to a bucket. The node holds no cloud credential:
 
 A finished file is a regular file whose name does not start with `.` or end in
 `.tmp` and that has not changed for 5 seconds. Links are never followed. The
-helper deletes nothing. The host can delay or drop uploads, and mdma alerts when
-a node stops confirming them; neither can read a sealed file.
+helper deletes nothing: with over 100,000 files in the directory it reports an
+error, and with over 250,000 it uploads nothing. It reads at most 64 MiB/s, and
+each file twice, so one leaves at half that.
+
+mdma alerts when a node stops reporting, when a file waits or an error lasts,
+when a waiting file disappears, and when the backup disk is nearly full. It
+cannot notice a file the host hides from the node or removes before the helper
+first saw it, nor that merod stopped writing backups while the disk has space.
+Neither the host nor mdma can read a sealed file.
 
 merod trusts the KMS only if its quote matches the signed release the
 environment names (`MERO_KMS_RELEASE_TAG`, else `MERO_KMS_VERSION`, else

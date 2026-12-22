@@ -173,7 +173,14 @@
 
 # Off-machine copies of the files merod seals to its backup directory.
 # calimero-init starts it only on a node with both `backup-dir` and
-# `backup-upload-url`. It sees nothing of the data disk but its own state.
+# `backup-upload-url`. It runs as its own user and sees only what it needs.
+- name: Create the backup uploader's user
+  user:
+    name: calimero-backup
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+
 - name: Install the backup uploader
   copy:
     src: calimero-backup-upload.py

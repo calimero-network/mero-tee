@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # calimero-backup-upload.service as systemd runs it, and calimero-init's setup.
 #
-# The unit hides the data disk from the uploader but for its own state. A typo
-# in that sandbox would leave the uploader unable to read its key or keep its
-# state, or let it read merod's store, and a locked node has no shell to find
-# out. So systemd itself starts a unit with this sandbox and a probe in place
-# of the uploader. Then calimero-init's block runs against stub metadata.
+# The unit gives the uploader an empty root with only what it needs. A typo in
+# that sandbox would leave it unable to read its key, resolve a name or keep its
+# state, or let it read merod's store and root's secrets, and a locked node has no
+# shell to find out. So systemd itself starts a unit with this sandbox and a probe
+# in place of the uploader. Then calimero-init's block runs against stub metadata.
 #
 # Needs root through sudo and a running systemd (GitHub's runners have both).
 #
@@ -22,42 +22,70 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 WORK="$(mktemp -d)"
 DATA="${WORK}/data"
+LIB="/usr/local/lib/calimero-backup-upload-probe"
 cleanup() {
   sudo systemctl stop "$PROBE_UNIT" 2>/dev/null || true
-  sudo rm -rf "$WORK" "/run/systemd/system/${PROBE_UNIT}.service"
+  sudo rm -rf "$WORK" "$LIB" "/run/systemd/system/${PROBE_UNIT}.service"
   sudo systemctl daemon-reload
 }
 trap cleanup EXIT
 
 # --- the sandbox
-mkdir -p "$DATA/backup-upload" "$DATA/tls" "$DATA/merod" "$WORK/backup"
-echo key >"$DATA/tls/key.pem"
+# As the role makes it.
+getent passwd calimero-backup >/dev/null \
+  || sudo useradd --user-group --system --shell /usr/sbin/nologin --no-create-home calimero-backup
+mkdir -p "$DATA/backup-upload" "$DATA/tls" "$DATA/merod" "$WORK/backup" "$WORK/recovery"
+openssl ecparam -name prime256v1 -genkey -noout -out "$DATA/tls/key.pem"
 echo store >"$DATA/merod/db"
 echo sealed >"$WORK/backup/file"
 chmod 0600 "$DATA/tls/key.pem" "$WORK/backup/file"
-chmod 0700 "$DATA/backup-upload" "$WORK/backup"
-sudo chown -R root:root "$DATA" "$WORK/backup"
-printf 'BACKUP_DIR="%s"\n' "$WORK/backup" >"$WORK/env"
-cat >"$WORK/probe.py" <<'PY'
+chmod 0700 "$DATA/backup-upload" "$WORK/backup" "$WORK/recovery"
+# shellcheck disable=SC2033  # the stub chown further down is not meant here
+{
+  sudo chown -R root:root "$DATA" "$WORK/backup" "$WORK/recovery"
+  sudo chown calimero-backup: "$DATA/backup-upload"
+}
+echo 'BACKUP_UPLOAD_URL="https://github.com"' >"$WORK/env"
+sudo mkdir -p "$LIB"
+sudo cp "${ROLE}/files/calimero-backup-upload.py" "$LIB/uploader.py"
+sudo tee "$LIB/probe.py" >/dev/null <<'PY'
+import importlib.util
 import os
-state = os.environ["STATE_FILE"]
-data = os.path.dirname(os.path.dirname(state))
-assert open(os.environ["NODE_KEY_FILE"]).read() == "key\n", "cannot read the node's key"
-assert open(os.environ["BACKUP_DIR"] + "/file").read() == "sealed\n", "cannot read a backup"
+
+state, backup, data = os.environ["STATE_FILE"], os.environ["BACKUP_DIR"], os.environ["DATA"]
+assert os.getuid() != 0, "runs as root"
+assert open(backup + "/file").read() == "sealed\n", "cannot read a backup"
 assert os.listdir(data) == ["backup-upload"], f"sees more of the data disk: {os.listdir(data)}"
+assert sorted(os.listdir(os.path.dirname(data))) == ["backup", "data"], "sees another disk"
+top = {"usr", "bin", "lib", "lib64", "etc", "run", "tmp", "proc", "dev", "sys"}
+assert set(os.listdir("/")) <= top, f"sees more of the root: {os.listdir('/')}"
+etc = {"ssl", "resolv.conf", "hosts", "nsswitch.conf"}
+assert set(os.listdir("/etc")) <= etc, f"sees more of /etc: {os.listdir('/etc')}"
+assert not os.path.exists("/proc/1/environ"), "sees other users' processes"
 open(state, "w").write("kept")
+for planted in (backup + "/planted", "/planted"):
+    try:
+        open(planted, "w")
+    except OSError:
+        continue
+    raise SystemExit(f"can write {planted}")
+spec = importlib.util.spec_from_file_location("uploader", os.path.dirname(__file__) + "/uploader.py")
+uploader = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(uploader)
+# Reads the key, signs, resolves a name and checks a public certificate: a server that
+# is no mdma refuses the request, which "mdma-unreachable" would not show.
+mdma = uploader.Mdma(os.environ["BACKUP_UPLOAD_URL"], os.environ["NODE_KEY_FILE"])
 try:
-    open(os.environ["BACKUP_DIR"] + "/planted", "w")
-except OSError:
+    mdma.report(None, None, 100)
+except uploader.Refused:
     print("sandbox ok")
-else:
-    raise SystemExit("can write to the backup disk")
 PY
 # The real unit, with this test's paths, the probe, and one run instead of a loop.
 sed -e "s#/mnt/data#${DATA}#g" -e "s#/run/calimero/backup-upload.env#${WORK}/env#" \
-    -e "s#/usr/local/lib/calimero/backup-upload.py#${WORK}/probe.py#" \
-    -e '/calimero-init.service/d' -e '/^Restart/d' -e 's/^PrivateTmp=yes$/PrivateTmp=no/' \
-    -e 's/^\[Service\]$/[Service]\nType=oneshot/' "$UNIT" \
+    -e "s#/run/calimero/backup#${WORK}/backup#" \
+    -e "s#/usr/local/lib/calimero/backup-upload.py#${LIB}/probe.py#" \
+    -e '/calimero-init.service/d' -e '/^Restart/d' \
+    -e "s#^\[Service\]\$#[Service]\nType=oneshot\nEnvironment=DATA=${DATA}#" "$UNIT" \
   | sudo tee "/run/systemd/system/${PROBE_UNIT}.service" >/dev/null
 sudo systemctl daemon-reload
 sudo systemd-analyze verify "/run/systemd/system/${PROBE_UNIT}.service" || fail "systemd refuses the unit"
@@ -72,20 +100,25 @@ run_block() { # URL BACKUP_DIR
   rm -rf "$WORK/init" && mkdir -p "$WORK/init"
   (
     # The block reads and calls all of these.
-    # shellcheck disable=SC2034,SC2329
+    # shellcheck disable=SC2032,SC2034,SC2329
     {
       BACKUP_DIR="$2" DATA_MOUNT="$WORK/init"
       get_meta() { [[ "$1" == backup-upload-url ]] && printf '%s' "$URL"; }
       fatal() { echo "$*" >&2; exit 9; }
+      mountpoint() { return 1; }
+      mount() { echo "mount $*" >>"$WORK/init/did"; [[ "$2" != /unmountable ]]; }
+      chown() { echo "chown $*" >>"$WORK/init/did"; }
       URL="$1"
     }
     eval "${block//\/run\/calimero/$WORK/init}"
   ) 2>/dev/null
 }
 run_block "https://manager.example.test" /backup || fail "a good URL was refused"
-[[ "$(cat "$WORK/init/backup-upload.env")" == $'BACKUP_DIR="/backup"\nBACKUP_UPLOAD_URL="https://manager.example.test"' ]] \
+[[ "$(cat "$WORK/init/backup-upload.env")" == 'BACKUP_UPLOAD_URL="https://manager.example.test"' ]] \
   || fail "the env file is not what the unit reads"
-[[ -d "$WORK/init/backup-upload" ]] || fail "no state directory"
+[[ "$(cat "$WORK/init/did")" == "mount --bind /backup $WORK/init/backup
+chown -R calimero-backup: $WORK/init/backup-upload" ]] || fail "the uploader is not given its disk and state"
+run_block "https://manager.example.test" /unmountable && fail "went on without the backup disk"
 run_block "" /backup || fail "no URL must be fine"
 [[ ! -e "$WORK/init/backup-upload.env" ]] || fail "configured without a URL"
 run_block "https://manager.example.test" "" && fail "accepted without backup-dir"

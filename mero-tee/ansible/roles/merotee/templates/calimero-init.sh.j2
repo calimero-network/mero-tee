@@ -1274,8 +1274,10 @@ if [[ -n "$BACKUP_DIR" ]]; then
 fi
 
 # calimero-backup-upload.service copies what merod seals there off the machine,
-# through the mdma at `backup-upload-url`. The host chooses that URL and gains
-# nothing by it: it can already read the disk the sealed files are on.
+# through the mdma at `backup-upload-url`. The host chooses that URL, so it can
+# send the copies elsewhere or nowhere: the real mdma then hears nothing from
+# this node and alerts. It reads nothing new, as the disk is already open to it,
+# and a node given another URL uploads everything to it from the start.
 BACKUP_UPLOAD_URL="$(get_meta backup-upload-url | tr -d '\r\n')"
 BACKUP_UPLOAD_ENV="/run/calimero/backup-upload.env"
 if [[ -n "$BACKUP_UPLOAD_URL" ]]; then
@@ -1283,9 +1285,14 @@ if [[ -n "$BACKUP_UPLOAD_URL" ]]; then
     || fatal "instance metadata 'backup-upload-url' is set without 'backup-dir': there is nothing to upload"
   [[ "$BACKUP_UPLOAD_URL" =~ ^https://[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?$ ]] \
     || fatal "instance metadata 'backup-upload-url' must be https://<host> without a path"
-  printf 'BACKUP_DIR="%s"\nBACKUP_UPLOAD_URL="%s"\n' "$BACKUP_DIR" "$BACKUP_UPLOAD_URL" > "$BACKUP_UPLOAD_ENV"
+  # Where the unit looks, as it cannot name the mount point itself.
+  mkdir -p /run/calimero/backup
+  mountpoint -q /run/calimero/backup || mount --bind "$BACKUP_DIR" /run/calimero/backup \
+    || fatal "could not bind the backup disk for calimero-backup-upload"
   mkdir -p "$DATA_MOUNT/backup-upload"
   chmod 0700 "$DATA_MOUNT/backup-upload"
+  chown -R calimero-backup: "$DATA_MOUNT/backup-upload"
+  printf 'BACKUP_UPLOAD_URL="%s"\n' "$BACKUP_UPLOAD_URL" > "$BACKUP_UPLOAD_ENV"
 fi
 
 

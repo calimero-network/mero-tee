@@ -8,28 +8,37 @@ ConditionPathExists=/run/calimero/backup-upload.env
 
 [Service]
 EnvironmentFile=/run/calimero/backup-upload.env
+Environment=BACKUP_DIR=/run/calimero/backup
 Environment=STATE_FILE=/mnt/data/backup-upload/state.json
 Environment=NODE_KEY_FILE=%d/node-key
 LoadCredential=node-key:/mnt/data/tls/key.pem
 ExecStart=/usr/bin/python3 -I /usr/local/lib/calimero/backup-upload.py
 Restart=always
 RestartSec=30
-# merod comes first: the uploader only gets what is left over.
+# merod comes first: the uploader only gets what is left over. It limits its
+# own disk and network use (BYTES_PER_SECOND).
 Nice=10
 CPUWeight=20
+IOWeight=20
 MemoryMax=512M
-# Of the data disk it sees its own state only, never merod's store.
-TemporaryFileSystem=/mnt/data:ro
+# Its own user, with one privilege: reading root's files, as merod's backups are.
+User=calimero-backup
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+# So it is given an empty root and only what it needs: programs, name lookup, the
+# backups read-only (calimero-init binds their disk there) and its own state.
+TemporaryFileSystem=/:ro
+MountAPIVFS=yes
+BindReadOnlyPaths=/usr /bin /lib -/lib64 /etc/ssl /etc/resolv.conf /etc/hosts /etc/nsswitch.conf
+BindReadOnlyPaths=/run/calimero/backup
 BindPaths=/mnt/data/backup-upload
 ProtectSystem=strict
 ReadWritePaths=/mnt/data/backup-upload
-ProtectHome=yes
-PrivateTmp=yes
+ProtectProc=invisible
 PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 LimitCORE=0
