@@ -115,7 +115,10 @@ def scan(root, now):
                         continue
                     if stat.S_ISDIR(info.st_mode):
                         folders.append(path)
-                    elif stat.S_ISREG(info.st_mode) and not 0 <= now - info.st_mtime < SETTLE_SECONDS:
+                    # Later than `now` is a file written during this scan, unless the clock was wrong.
+                    elif stat.S_ISREG(info.st_mode) and (
+                        now - info.st_mtime >= SETTLE_SECONDS or info.st_mtime > time.time()
+                    ):
                         found[path] = [info.st_size, info.st_mtime_ns]
                     if len(found) > MAX_FILES:
                         raise Failed("too-many-files")

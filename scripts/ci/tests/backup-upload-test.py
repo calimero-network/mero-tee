@@ -201,6 +201,13 @@ class WhatLeaves(Case):
         self.assertIsNone(self.run_pass())
         self.assertEqual(self.paths(), ["ok"])
 
+    def test_a_file_written_during_the_scan_is_not_finished_yet(self):
+        self.put("app/1.snap", age=1.1)
+        self.put("app/1.snap.manifest", age=0)
+        self.put("clock-was-wrong", age=-3600)
+        found, _ = m.scan(self.root, time.time() - 1)
+        self.assertEqual(list(found), ["clock-was-wrong"])
+
     def test_a_file_swapped_for_a_link_after_the_scan_is_not_followed(self):
         secret = self.home / "secret"
         secret.write_bytes(b"sealed")
