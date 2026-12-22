@@ -257,6 +257,32 @@ merod writes each app's snapshot there sealed under the cluster key, so a backup
 opens and restores only on a node that holds this cluster's key (core:
 `calimero_node::backup`).
 
+#### Copies off the machine
+
+With **`backup-upload-url`** set too, `calimero-backup-upload.service`
+(`ansible/roles/merotee/files/calimero-backup-upload.py`) copies those sealed
+files to a bucket. The node holds no cloud credential:
+
+1. Once a minute it packs every finished file not uploaded yet into one tar (a
+   new object starts at 256 MiB) and asks mdma for a link, signing the request
+   with the node's TLS key, which mdma has checked against the node's quote.
+2. The link creates one new object, of exactly that size and MD5. It cannot
+   read, replace or delete anything.
+3. A file counts as uploaded only once the bucket's answer matches and mdma has
+   read the object back. Until then it is retried, also across restarts; merod
+   never waits for it.
+4. Every file still in the directory is uploaded again after 7 days, so the
+   bucket's 45-day expiry never takes the only copy of one merod wrote once.
+
+| Metadata key | Value | When absent |
+| --- | --- | --- |
+| `backup-upload-url` | `https://<host>` of the mdma that gives the links. Stops the boot when it has a path or when `backup-dir` is not set. | Nothing is copied off the machine. |
+
+A finished file is a regular file whose name does not start with `.` or end in
+`.tmp` and that has not changed for 5 seconds. Links are never followed. The
+helper deletes nothing. The host can delay or drop uploads, and mdma alerts when
+a node stops confirming them; neither can read a sealed file.
+
 merod trusts the KMS only if its quote matches the signed release the
 environment names (`MERO_KMS_RELEASE_TAG`, else `MERO_KMS_VERSION`, else
 `MERO_TEE_VERSION`, which the node images set from `tee-release-version`), for

@@ -1,0 +1,35 @@
+[Unit]
+Description=Copy merod's sealed backups off the machine
+# calimero-init mounts the disks and writes the env file; without it, nothing to do.
+Requires=calimero-init.service
+After=calimero-init.service network-online.target
+Wants=network-online.target
+ConditionPathExists=/run/calimero/backup-upload.env
+
+[Service]
+EnvironmentFile=/run/calimero/backup-upload.env
+Environment=STATE_FILE=/mnt/data/backup-upload/state.json
+Environment=NODE_KEY_FILE=%d/node-key
+LoadCredential=node-key:/mnt/data/tls/key.pem
+ExecStart=/usr/bin/python3 -I /usr/local/lib/calimero/backup-upload.py
+Restart=always
+RestartSec=30
+# merod comes first: the uploader only gets what is left over.
+Nice=10
+CPUWeight=20
+MemoryMax=512M
+# Of the data disk it sees its own state only, never merod's store.
+TemporaryFileSystem=/mnt/data:ro
+BindPaths=/mnt/data/backup-upload
+ProtectSystem=strict
+ReadWritePaths=/mnt/data/backup-upload
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LimitCORE=0

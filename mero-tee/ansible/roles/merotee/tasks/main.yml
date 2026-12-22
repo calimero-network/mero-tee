@@ -171,6 +171,25 @@
     dest: /etc/systemd/system/calimero-tls-cert-custom.service
     mode: "0644"
 
+# Off-machine copies of the files merod seals to its backup directory.
+# calimero-init starts it only on a node with both `backup-dir` and
+# `backup-upload-url`. It sees nothing of the data disk but its own state.
+- name: Install the backup uploader
+  copy:
+    src: calimero-backup-upload.py
+    dest: /usr/local/lib/calimero/backup-upload.py
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create calimero-backup-upload systemd service
+  copy:
+    src: calimero-backup-upload.service
+    dest: /etc/systemd/system/calimero-backup-upload.service
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Ensure traefik starts after calimero-init
   file:
     path: /etc/systemd/system/traefik.service.d
