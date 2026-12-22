@@ -57,8 +57,10 @@ assert os.getuid() != 0, "runs as root"
 assert open(backup + "/file").read() == "sealed\n", "cannot read a backup"
 assert os.listdir(data) == ["backup-upload"], f"sees more of the data disk: {os.listdir(data)}"
 assert sorted(os.listdir(os.path.dirname(data))) == ["backup", "data"], "sees another disk"
-top = {"usr", "bin", "lib", "lib64", "etc", "run", "tmp", "proc", "dev", "sys"}
+empty = {"root", "var"}  # systemd makes these two itself
+top = {"usr", "bin", "lib", "lib64", "etc", "run", "tmp", "proc", "dev", "sys"} | empty
 assert set(os.listdir("/")) <= top, f"sees more of the root: {os.listdir('/')}"
+assert not [name for name in empty if os.path.isdir(f"/{name}") and os.listdir(f"/{name}")], "sees /root or /var"
 etc = {"ssl", "resolv.conf", "hosts", "nsswitch.conf"}
 assert set(os.listdir("/etc")) <= etc, f"sees more of /etc: {os.listdir('/etc')}"
 assert not os.path.exists("/proc/1/environ"), "sees other users' processes"
