@@ -3,6 +3,9 @@
 The limits were fixed before the first run of this version. A miss is reported as MISS, never dropped.
 Changed since the version before: the helper now limits itself to 64 MiB/s and reads each file twice, so a
 large file has to leave at about 33.5 MB/s, no faster, instead of at least 100 MB/s.
+Changed for the version that merod prunes by: over 250,000 files are uploaded too (they were not before), a
+backlog of 700,000 with a stand-in for merod's pruning, and files of 8 to 24 MB in the kill test, as none of
+1 to 4 MB was cut in the middle any more at that speed.
 """
 import hashlib, json, os, random, subprocess, sys, threading, time, urllib.request
 
@@ -14,8 +17,9 @@ LIMITS = {  # metric: (largest allowed, unit)
     "outage": {"catch_up_s": 300, "rss_mb": 128, "lost": 0, "doubled": 0},
     "long": {"upload_s_min": 1000, "longest_silence_s": 360, "rss_mb": 128, "lost": 0},
     "files100k": {"rss_mb": 256, "restarts": 0, "too_many_reported_min": 0, "too_many_reported": 0, "lost": 0, "doubled": 0},
-    "files250k": {"rss_mb": 448, "restarts": 0, "too_many_reported_min": 1, "one_more_uploaded": 0, "lost": 0, "doubled": 0},
-    "kill": {"lost": 0, "doubled": 0},
+    "files250k": {"rss_mb": 448, "restarts": 0, "too_many_reported_min": 1, "one_more_uploaded_min": 1, "lost": 0, "doubled": 0},
+    "catchup": {"rss_mb": 448, "restarts": 0, "too_many_reported_min": 1, "listed_unconfirmed": 0, "lost": 0, "doubled": 0},
+    "kill": {"uploads_cut_short_min": 10, "listed_unconfirmed": 0, "lost": 0, "doubled": 0},
 }
 KIB, MIB = 1024, 1024 * 1024
 UNIT = "calimero-backup-upload"
@@ -71,6 +75,20 @@ def wait_all(limit):
     end = time.time() + limit
     while time.time() < end and set(written) - confirmed(stats()):
         time.sleep(1)
+
+
+STATE = "/mnt/data/backup-upload/state.json"
+unconfirmed = [0]
+
+
+def listed():
+    """What merod would read, checked: every file in it must be in a confirmed object already."""
+    try:
+        done = json.load(open(STATE))["done"]
+    except FileNotFoundError:
+        return {}
+    unconfirmed[0] += len(set(done) - {m.split("|")[0] for m in confirmed(stats())})
+    return done
 
 
 rss = [0]
@@ -149,6 +167,35 @@ elif name.startswith("files"):  # small files with names as long as merod's
         out["one_more_uploaded"] = int(any(m.startswith("one-more|") for m in stats()["files"]))
         out["last_error_is_too_many"] = int(json.loads(ask("reports"))[-1]["error"] == "too-many-files")
     out["restarts"] = int(sh("systemctl", "show", "-p", "NRestarts", "--value", UNIT))
+elif name == "catchup":  # a long outage: far more files than the helper keeps in memory
+    count = 700_000
+    for n in range(count):
+        body = b"%064d" % n
+        path = f"app{n % 50}/{n:020}.7.{n:064x}"
+        os.makedirs(f"/backup/app{n % 50}", exist_ok=True)
+        with open(f"/backup/{path}", "wb") as f:
+            f.write(body)
+        written[f"{path}|{hashlib.sha256(body).hexdigest()}"] = time.time()
+    time.sleep(6)
+    began = time.time()
+    sh("systemctl", "start", UNIT)
+    removed, biggest = 0, 0
+    while time.time() < began + 2400 and len(confirmed(stats())) < count:
+        time.sleep(20)
+        done = listed()
+        biggest = max(biggest, len(done))
+        for path, (size, mtime_ns, _) in done.items():  # as merod will
+            try:
+                info = os.stat(f"/backup/{path}")
+            except FileNotFoundError:
+                continue
+            if [info.st_size, info.st_mtime_ns] == [size, mtime_ns]:
+                os.unlink(f"/backup/{path}")
+                removed += 1
+    out = {"catch_up_s": time.time() - began, "most_listed": biggest, "removed": removed, "cpu_s": cpu(),
+           "listed_unconfirmed": unconfirmed[0],
+           "too_many_reported": int("too-many-files" in [r["error"] for r in json.loads(ask("reports"))]),
+           "restarts": int(sh("systemctl", "show", "-p", "NRestarts", "--value", UNIT))}
 elif name in ("quiet", "normal", "busy"):
     apps, size, every = {"quiet": (2, 64 * KIB, 5), "normal": (50, 256 * KIB, 1), "busy": (1000, 512 * KIB, 1)}[name]
     sh("systemctl", "start", UNIT)
@@ -177,14 +224,15 @@ elif name == "kill":
     kills, end = 0, time.time() + 300
     n = 0
     while time.time() < end:
-        if n < 200 and random.random() < 0.6:
-            write(f"app{n % 9}/{n:020}", random.randint(1, 4) * MIB)
+        if random.random() < 0.25:
+            write(f"app{n % 9}/{n:020}", random.randint(8, 24) * MIB)
             n += 1
         time.sleep(random.uniform(0.05, 3))
         if subprocess.run(["systemctl", "kill", "-s", "KILL", UNIT], capture_output=True).returncode == 0:
             kills += 1
+            listed()
     wait_all(240)
-    out = {"kills": kills, "uploads_cut_short": stats()["broken"]}
+    out = {"kills": kills, "listed_unconfirmed": unconfirmed[0], "uploads_cut_short": stats()["broken"]}
 
 s = stats()
 wait = sorted(min(filter(None, at)) - written[m] for m, at in s["files"].items() if any(at) and m in written)
