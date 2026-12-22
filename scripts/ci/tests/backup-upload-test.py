@@ -678,7 +678,6 @@ class WhatMdmaIsTold(Case):
             self.put(os.fsdecode(path))
         up = self.uploader()
         self.assertEqual(self.run_pass(up), "file-unreadable")
-        (self.home / "state.json").read_bytes().decode().encode()
         self.assertEqual((self.paths(), list(up.done)), (["good"], ["good"]))
 
     def test_the_largest_time_merod_can_read_is_the_last_one_listed(self):
