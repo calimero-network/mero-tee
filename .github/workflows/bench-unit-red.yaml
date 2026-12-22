@@ -19,9 +19,11 @@ jobs:
           $T
           bad=0
           red() { # FILE SED
+            sudo systemctl reset-failed || true
+            sleep 11 # systemd allows five starts in ten seconds
             sed -i "$2" "$1"
             git diff --quiet && { echo "NO CHANGE $2"; bad=1; }
-            if out="$($T 2>&1)"; then echo "GREEN $2"; bad=1; else echo "RED $2 | $(grep -m1 FAIL <<<"$out")"; fi
+            if out="$($T 2>&1)"; then echo "GREEN $2"; bad=1; else echo "RED $2 | $(grep -E '^FAIL:|Error|sees more|can write|NAMESPACE|Failed at' <<<"$out" | cut -c1-150 | tail -3 | tr '\n' ';')"; fi
             git checkout -q .
           }
           red $U '/^TemporaryFileSystem/d'
