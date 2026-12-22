@@ -16,7 +16,7 @@ replaced by a new VM that joins its peers. See the [design](../docs/design/gcp-t
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/health` | `{"status":"alive","service":"mero-kms","clusterRootReady":bool,"countersReady":bool}`, plus `lastJoinError` while a joining replica has no root and `lastJoinRefusal` once a replica has refused a join |
+| `GET` | `/health` | `{"status":"alive","service":"mero-kms","clusterRootReady":bool,"countersReady":bool,"countersReadable":bool}`, plus `lastJoinError` while a joining replica has no root and `lastJoinRefusal` once a replica has refused a join |
 | `POST` | `/challenge` | Issue a challenge for a peer (503 until the replica holds the root) |
 | `POST` | `/get-key` | Verify the challenge, signature and attestation, and release the node's key |
 | `POST` | `/attest` | KMS self-attestation: a quote over the caller's nonce, optionally reporting the transport key (`transportKey`) and the CCEL event log (`eventLog`) |
@@ -58,9 +58,9 @@ at least one allowed value. See `src/config/mod.rs` for the full table.
 | `ALLOWED_MRTD`, `ALLOWED_RTMR0`…`ALLOWED_RTMR3` | — | Comma-separated node measurements (96 hex chars each) |
 | `MERO_KMS_REQUIRE_SEALED_KEY_RELEASE` | `true` | Refuse `/get-key` requests without `sealToB64` |
 | `MERO_KMS_BOOTSTRAP` | `false` | Generate the cluster root (exactly one replica, once) |
-| `MERO_KMS_PEERS` | — | Comma-separated base URLs of replicas to join from; required unless bootstrapping |
+| `MERO_KMS_PEERS` | — | Comma-separated base URLs of the other replicas; required unless bootstrapping. An `http` name stands for every address behind it, looked up on each use |
 | `MERO_KMS_JOIN_RETRY_SECS` | `10` | Pause between rounds of join attempts (and of counter syncs) |
-| `MERO_KMS_REPLICAS` | `1` | Replicas in the cluster; a rollback counter is acknowledged once a majority hold it. More than 1 needs `MERO_KMS_PEERS` (the other replicas) on every replica, the bootstrapping one included. `kms-init` sets it from `kms-replicas` metadata |
+| `MERO_KMS_REPLICAS` | `1` | Replicas in the cluster; a rollback counter is acknowledged once a majority hold it. More than 1 needs `MERO_KMS_PEERS` on every replica, the bootstrapping one included. `kms-init` sets it from `kms-replicas` metadata |
 | `CHALLENGE_TTL_SECS` | `60` | Lifetime of a challenge |
 | `MAX_CONSUMED_CHALLENGES` | `10000` | Used, unexpired challenges one replica remembers; `/get-key` answers 429 when full |
 | `CORS_ALLOWED_ORIGINS` | — | Comma-separated CORS origins; CORS is off when unset |
@@ -118,8 +118,19 @@ refuses to start on a store below it (core `docs/specs/rollback-protection.md`).
   `MAX_REPLICAS` (15).
 - **Replica count:** `kms-init` sets `MERO_KMS_REPLICAS` from the `kms-replicas`
   metadata, the same value on every replica. Without it each replica would keep
-  counters of its own, which a load balancer makes meaningless. Set `kms-peers`
-  on the bootstrap replica too before nodes rely on counters.
+  counters of its own, which a load balancer makes meaningless.
+- **Finding the others:** every replica must reach a majority for as long as it
+  runs, and replicas are replaced, so give each one, the bootstrap replica
+  included, the same `kms-peers`: one `http` name whose A record holds every ready
+  replica. The name is looked up for each request, and a replica that finds
+  itself behind it counts once. A fixed list of addresses goes stale.
+- **`countersReadable`** on `/health` is whether this replica's last read check
+  (every 30 seconds) reached a majority. Send nodes to a new cluster only once every
+  replica reports it `true`.
+- **Trust:** the count and the peers are instance metadata. Whoever runs the VMs
+  can set a count of 1, or run more genuine replicas than the count and split
+  them, and have a stale counter answered. Counters stop a rollback by the host
+  of a node, not by the host of the KMS.
 - What `/rollback/*` logs: raises at DEBUG, a forced rollback as `Forced a
   rollback` (WARN) with the peer, node, mark and epoch; refusals as `Refused a
   rollback call: <reason>`. Never the session key.

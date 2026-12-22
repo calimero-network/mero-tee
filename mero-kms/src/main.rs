@@ -13,6 +13,7 @@ mod counters;
 mod handlers;
 mod heartbeat;
 mod measurement;
+mod peers;
 mod policy;
 mod sealed;
 mod stateless_challenge;
@@ -38,6 +39,7 @@ use crate::config::log_startup_config;
 use crate::counters::Counters;
 use crate::handlers::create_router_with;
 use crate::heartbeat::{RequestCounter, HEARTBEAT_INTERVAL};
+use crate::peers::Peers;
 
 pub use crate::config::Config;
 pub use crate::measurement::HexMeasurement;
@@ -80,7 +82,14 @@ async fn main() -> eyre::Result<()> {
         )
         .await?,
     );
-    let counters = Arc::new(Counters::new(config.replicas, config.cluster_peers.clone()));
+    let peers = Peers::new(config.cluster_peers.clone());
+    let counters = Arc::new(Counters::new(config.replicas, peers.clone()));
+    let retry = Duration::from_secs(config.join_retry_secs);
+    drop(tokio::spawn(counters::watch_reads(
+        Arc::clone(&counters),
+        Arc::clone(&backend),
+        retry,
+    )));
     if config.kms_bootstrap {
         backend
             .set_root(Root::generate())
@@ -90,8 +99,6 @@ async fn main() -> eyre::Result<()> {
     } else {
         let (backend, counters) = (Arc::clone(&backend), Arc::clone(&counters));
         let policy = config.attestation_policy.clone();
-        let peers = config.cluster_peers.clone();
-        let retry = Duration::from_secs(config.join_retry_secs);
         // The root first, then the counters: a joiner holds no counter until
         // it has merged a majority's, and answers counter requests with 503.
         drop(tokio::spawn(async move {

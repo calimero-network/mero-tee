@@ -45,6 +45,7 @@ use crate::backend::{Measurements, Root, TdxBackend};
 use crate::handlers::errors::ServiceError;
 use crate::handlers::AppState;
 use crate::measurement::is_debug_td;
+use crate::peers::Peers;
 use crate::policy::AttestationPolicy;
 
 const JOIN_DOMAIN: &[u8] = b"mero-kms/cluster/join/v1";
@@ -491,7 +492,7 @@ async fn join_from(
 pub(crate) async fn join_until_ready(
     tdx: Arc<TdxBackend>,
     policy: AttestationPolicy,
-    peers: Vec<String>,
+    peers: Peers,
     retry: Duration,
 ) {
     let client = reqwest::Client::builder()
@@ -499,8 +500,8 @@ pub(crate) async fn join_until_ready(
         .build()
         .expect("a default reqwest client always builds");
     loop {
-        for peer in &peers {
-            match join_from(&client, &tdx, &policy, peer).await {
+        for peer in peers.addresses().await {
+            match join_from(&client, &tdx, &policy, &peer).await {
                 Ok(root) => match tdx.set_root(root) {
                     Ok(()) => {
                         info!(%peer, "Joined the cluster");
@@ -826,7 +827,7 @@ mod tests {
                 join_until_ready(
                     Arc::clone(&joiner),
                     policy(),
-                    vec![format!("http://{addr}")],
+                    Peers::new(vec![format!("http://{addr}")]),
                     Duration::from_millis(100),
                 ),
             )

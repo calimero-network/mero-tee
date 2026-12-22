@@ -47,24 +47,25 @@ has the rationale.
 2. **Start the bootstrap replica.** Create one TDX VM (`c3-standard-4`,
    `--confidential-compute-type=TDX`, `--maintenance-policy=TERMINATE`) from the
    release's image `merotee-kms-<profile>-<version>`, on the VPC only (no
-   external address), with instance metadata `kms-bootstrap=true`. It generates
+   external address), with instance metadata `kms-bootstrap=true`,
+   `kms-replicas=5` and `kms-peers=http://<cluster name>:8080`, the name step 5
+   describes. Create that name's A record with this VM's internal IP as soon as
+   it has one. The replica generates
    a random 32-byte root inside the TD. Wait until its `/health` reports
    `clusterRootReady: true`:
 
    ```sh
    curl -s http://<replica-ip>:8080/health
-   # {"status":"alive","service":"mero-kms","clusterRootReady":true}
+   # {"status":"alive","service":"mero-kms","clusterRootReady":true,"countersReady":true,"countersReadable":false}
    ```
 
 3. **Start the other four replicas** in the remaining zones and regions (five in
-   total, three zones, at least two regions), each with `kms-peers` set to the
-   base URLs of the replicas already ready, e.g.
-   `kms-peers=http://10.0.0.5:8080`, and `kms-replicas` set to the cluster size
-   (`5`, the same on every replica). Each one asks a peer for a nonce, sends its
+   total, three zones, at least two regions), each with the same
+   `kms-peers` and `kms-replicas` as the first. Each one asks a peer for a nonce, sends its
    own quote, and receives the root sealed to a one-time key once the peer has
    checked that the quote carries **exactly its own** MRTD and RTMR0–3 and is not
    a debug TD. The joiner checks the giver the same way. Wait for
-   `clusterRootReady: true` on every replica.
+   `clusterRootReady: true` on each replica, and add its internal IP to the name.
 
 4. **Clear `kms-bootstrap` on the first replica** (set it to `false`). It already
    holds the root and reads the key only at boot, but no VM that could ever boot
@@ -77,12 +78,16 @@ has the rationale.
    any replica can serve the `/get-key` that follows another replica's
    `/challenge`. Keep the record in step with the live replicas; merod tries the
    next address when one does not answer. This URL is the cluster's KMS URL.
+   Give it to nodes once every replica's `/health` reports
+   `countersReadable: true`: until then a node's counter requests are refused.
 
 </Steps>
 
 <Aside type="note">
-`/health` is a liveness check with one extra field: `clusterRootReady`. A replica
-without the root answers `/get-key` with `503 policy_not_ready`. To confirm a
+`/health` is a liveness check that also reports `clusterRootReady`, `countersReady`
+and `countersReadable`. A replica without the root answers `/get-key` with
+`503 policy_not_ready`; one that cannot read the counters answers
+`503 counters_unavailable` where it needs them. To confirm a
 cluster actually issues keys, boot a node against it (below) or run the KMS TDX
 image probe. `ACCEPT_MOCK_ATTESTATION` is inert in the production build.
 </Aside>
@@ -169,8 +174,10 @@ stops, crashes or loses its host is gone along with the root in its memory.
 1. **Delete the dead VM** and its disk.
 2. **Start a new VM** from the same release's image, in the same zone or another
    one that keeps the spread (three zones, at least two regions), with
-   `kms-peers` naming live replicas and `kms-bootstrap` unset or `false`.
-3. **Wait for `clusterRootReady: true`**, then add it behind the internal URL.
+   the cluster's own `kms-peers` and `kms-replicas`, and `kms-bootstrap` unset or
+   `false`. Remove the dead replica's address from the name.
+3. **Wait for `clusterRootReady: true` and `countersReady: true`**, then add it
+   behind the internal URL.
 
 </Steps>
 

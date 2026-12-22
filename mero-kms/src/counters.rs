@@ -32,6 +32,7 @@
 //! any case.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -43,6 +44,7 @@ use tracing::{info, warn};
 
 use crate::backend::TdxBackend;
 use crate::handlers::errors::ServiceError;
+use crate::peers::Peers;
 
 /// Clusters one replica keeps counters for.
 pub(crate) const MAX_COUNTER_CLUSTERS: usize = 10_000;
@@ -56,6 +58,11 @@ pub(crate) const PEER_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const MAX_COUNTER_ANSWER_BYTES: usize = 64 * 1024 * 1024;
 /// How long after the root was made a joiner may still become ready in genesis.
 pub(crate) const GENESIS_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+/// Pause between reads that check the counters, once one has worked.
+const READ_CHECK_INTERVAL: Duration = Duration::from_secs(30);
+/// No node's key path: these always hold a profile and a peer id.
+const READ_CHECK_PATH: &str = "read-check";
 
 const READ_DOMAIN: &[u8] = b"mero-kms/counters/read/v1";
 const MERGE_DOMAIN: &[u8] = b"mero-kms/counters/merge/v1";
@@ -163,8 +170,10 @@ impl Inner {
 pub(crate) struct Counters {
     replica_id: [u8; 16],
     replicas: usize,
-    peers: Vec<String>,
+    peers: Peers,
     client: reqwest::Client,
+    /// Whether this replica's last read check reached a majority.
+    readable: AtomicBool,
     inner: Mutex<Inner>,
 }
 
@@ -249,8 +258,8 @@ struct Answer {
 }
 
 impl Counters {
-    /// `replicas` is `MERO_KMS_REPLICAS`; `peers` the other replicas' base URLs.
-    pub(crate) fn new(replicas: usize, peers: Vec<String>) -> Self {
+    /// `replicas` is `MERO_KMS_REPLICAS`; `peers` the other replicas (this one may be among them).
+    pub(crate) fn new(replicas: usize, peers: Peers) -> Self {
         Self {
             replica_id: rand::random(),
             replicas: replicas.max(1),
@@ -260,6 +269,7 @@ impl Counters {
                 .build()
                 // SAFETY: a client with only a timeout set always builds.
                 .expect("a reqwest client with a timeout always builds"),
+            readable: AtomicBool::new(false),
             inner: Mutex::new(Inner {
                 map: CounterMap::new(),
                 ready: false,
@@ -294,6 +304,24 @@ impl Counters {
 
     pub(crate) fn is_ready(&self) -> bool {
         self.lock().ready
+    }
+
+    pub(crate) fn is_readable(&self) -> bool {
+        self.readable.load(Ordering::Relaxed)
+    }
+
+    /// Read as a node's request does, and keep whether it worked. The first
+    /// one that hears every replica also forms the cluster.
+    pub(crate) async fn check_read(&self, backend: &TdxBackend) -> bool {
+        let result = self.read(backend, READ_CHECK_PATH).await;
+        let works = result.is_ok();
+        if self.readable.swap(works, Ordering::Relaxed) != works {
+            match result {
+                Ok(_) => info!("The counters can be read"),
+                Err(e) => warn!("The counters can no longer be read: {e}"),
+            }
+        }
+        works
     }
 
     fn require_ready(&self) -> Result<(), ServiceError> {
@@ -373,7 +401,7 @@ impl Counters {
         signed: &Signed,
     ) -> Result<Vec<Answer>, ServiceError> {
         let key = backend.counters_key()?;
-        let calls = self.peers.iter().map(|peer| {
+        let calls = self.peers.addresses().await.into_iter().map(|peer| {
             let url = format!("{}/{path}", peer.trim_end_matches('/'));
             let client = self.client.clone();
             let signed = signed.clone();
@@ -664,6 +692,18 @@ pub(crate) async fn sync_until_ready(
     }
 }
 
+/// Keep `countersReadable` current for as long as the replica runs.
+pub(crate) async fn watch_reads(
+    counters: Arc<Counters>,
+    backend: Arc<TdxBackend>,
+    retry: Duration,
+) {
+    loop {
+        let works = counters.check_read(&backend).await;
+        tokio::time::sleep(if works { READ_CHECK_INTERVAL } else { retry }).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,13 +786,13 @@ mod tests {
 
     #[test]
     fn a_joiner_is_not_ready_and_a_bootstrap_replica_is() {
-        let joiner = Counters::new(3, Vec::new());
+        let joiner = Counters::new(3, Peers::default());
         assert!(!joiner.is_ready());
-        let first = Counters::new(3, Vec::new());
+        let first = Counters::new(3, Peers::default());
         first.bootstrap();
         assert!(first.is_ready());
         assert!(!first.is_formed(), "three replicas: not formed alone");
-        let single = Counters::new(1, Vec::new());
+        let single = Counters::new(1, Peers::default());
         single.bootstrap();
         assert!(single.is_formed());
     }
