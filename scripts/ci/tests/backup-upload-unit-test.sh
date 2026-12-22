@@ -112,18 +112,24 @@ run_block() { # URL BACKUP_DIR
       chown() { echo "chown $*" >>"$WORK/init/did"; }
       URL="$1"
     }
-    eval "${block//\/run\/calimero/$WORK/init}"
+    block="${block//\/run\/calimero/$WORK/init}"
+    eval "${block//\/etc\/calimero/$WORK/init}"
   ) 2>/dev/null
 }
 run_block "https://manager.example.test" /backup || fail "a good URL was refused"
 [[ "$(cat "$WORK/init/backup-upload.env")" == 'BACKUP_UPLOAD_URL="https://manager.example.test"' ]] \
   || fail "the env file is not what the unit reads"
+state="$(sed -n "s#^Environment=STATE_FILE=/mnt/data#${WORK}/init#p" "$UNIT")"
+[[ "$(cat "$WORK/init/merod.env")" == "MEROD_BACKUP_UPLOAD_STATE=\"${state}\"
+MEROD_$(cat "$WORK/init/backup-upload.env")" ]] \
+  || fail "merod is not told where the uploader keeps its state, and its very URL"
 [[ "$(cat "$WORK/init/did")" == "mount --bind /backup $WORK/init/backup
 chown -R calimero-backup: $WORK/init/backup-upload" ]] || fail "the uploader is not given its disk and state"
 run_block "https://manager.example.test" /unmountable && fail "went on without the backup disk"
 [[ -d "$WORK/init/uploader-root" ]] || fail "no root for the uploader"
 run_block "" /backup || fail "no URL must be fine"
 [[ ! -e "$WORK/init/backup-upload.env" ]] || fail "configured without a URL"
+[[ ! -e "$WORK/init/merod.env" ]] || fail "merod is told of a state nothing writes"
 run_block "https://manager.example.test" "" && fail "accepted without backup-dir"
 for bad in "http://manager.example.test" "https://a.test/path" $'https://a.test"\nX="1' "https://u@a.test"; do
   run_block "$bad" /backup && fail "accepted the URL ${bad@Q}"
