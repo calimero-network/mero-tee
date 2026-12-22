@@ -17,6 +17,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -209,6 +210,28 @@ class WhatLeaves(Case):
         found = m.scan(self.root, time.time() - 1, set())
         self.assertEqual([path for path, _, _ in found], ["clock-was-wrong"])
 
+    def test_a_file_mdma_gives_no_link_for_is_an_error_and_holds_up_nothing(self):
+        self.put("big", b"x" * 11, age=900)
+        self.put("1.snap", b"x" * 6, age=800)
+        self.put("1.snap.manifest", b"x" * 5, age=800)
+        self.put("2.snap", b"x" * 6, age=700)
+        self.put("2.snap.manifest", b"x" * 4, age=700)
+        self.put("small")
+        up = self.uploader()
+        with mock.patch.object(m, "MAX_BYTES", 10):
+            for _ in range(2):
+                self.assertEqual(self.run_pass(up), "file-too-large")
+        self.assertEqual(self.paths(), ["2.snap", "2.snap.manifest", "small"])
+        self.assertAlmostEqual(self.cloud.reports[-1]["pendingSince"], time.time() - 900, delta=5)
+
+    def test_mdmas_limit_holds_the_largest_tar(self):
+        name = "x" * m.MAX_PATH
+        size = m.MAX_BYTES // 2
+        header = tarfile.TarInfo(name)
+        header.size = size
+        tar = 2 * (len(header.tobuf(tarfile.PAX_FORMAT)) + size + tarfile.BLOCKSIZE) + 2 * tarfile.BLOCKSIZE
+        self.assertLessEqual(tar, 300 * 2**30)
+
     def test_a_file_swapped_for_a_link_after_the_scan_is_not_followed(self):
         secret = self.home / "secret"
         secret.write_bytes(b"sealed")
@@ -275,6 +298,20 @@ class WhatLeaves(Case):
         self.assertEqual(self.paths(), ["b"])
         self.assertIsNone(self.run_pass(up))
         self.assertEqual(self.paths(), ["a", "b"])
+
+    def test_a_clock_that_went_back_during_an_upload_lists_no_time_to_come(self):
+        self.put("a")
+        up, real = self.uploader(), m.Mdma.report
+
+        def report(mdma, *said):
+            up.inflight["at"] = ahead.pop() if ahead else up.inflight["at"]
+            return real(mdma, *said)
+
+        ahead = [int(time.time()) + 3600]
+        with mock.patch.object(m.Mdma, "report", report):
+            self.assertIsNone(self.run_pass(up))
+        self.assertEqual((ahead, self.cloud.puts), ([], 1))
+        self.assertAlmostEqual(up.done["a"][2], time.time(), delta=5)
 
     def test_an_uploaded_file_core_removed_is_no_error(self):
         self.put("a")
@@ -607,6 +644,59 @@ class WhatMdmaIsTold(Case):
         self.assertIsNone(self.run_pass(up))
         self.assertEqual(self.paths(), ["bad", "broken/file", "fine/file", "good"])
 
+    def test_a_file_merod_cannot_be_told_of_is_an_error_and_is_not_uploaded(self):
+        longest = f"{'a' * 22}/{'9' * 155}.snap.manifest"  # by merod's own limits
+        self.put(longest)
+        self.put("d" * 100 + "/" + "x" * (m.MAX_PATH - 103))
+        up = self.uploader()
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(len(up.done), 2)
+        for path in ("d" * 100 + "/" + "x" * (m.MAX_PATH - 102), "\x01" * 40, "e" * 238 + "/file"):
+            file = self.put(path)
+            self.assertEqual(self.run_pass(up), "file-unreadable")
+            file.unlink()
+        (self.root / ("\x01" * 40)).mkdir()
+        self.assertEqual(self.run_pass(up), "file-unreadable")
+        (self.root / ("\x01" * 40)).rmdir()
+        snapshot = "s" * (m.MAX_PATH - 12) + ".snap"
+        for path in (snapshot, snapshot + ".manifest"):
+            self.put(path)
+        self.assertEqual(self.run_pass(up), "file-unreadable")
+        for path in (snapshot, snapshot + ".manifest"):
+            (self.root / path).unlink()
+        old = self.put("old")
+        os.utime(old, ns=(-1, -1))
+        self.assertEqual(self.run_pass(up), "file-unreadable")
+        old.unlink()
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(len(self.paths()), 2)
+
+    @unittest.skipUnless(sys.platform == "linux", "only Linux allows these names")
+    def test_a_name_that_is_no_utf8_is_an_error_and_never_listed(self):
+        self.put("good")
+        for path in (b"bad\xff", b"dir\xff/file"):
+            self.put(os.fsdecode(path))
+        up = self.uploader()
+        self.assertEqual(self.run_pass(up), "file-unreadable")
+        self.assertEqual((self.paths(), list(up.done)), (["good"], ["good"]))
+
+    def test_the_largest_time_merod_can_read_is_the_last_one_listed(self):
+        """Not with a file: most disks keep no time that late."""
+        info = mock.Mock(st_mode=0o100600, st_size=1, st_mtime=0, st_mtime_ns=2**63 - 1)
+        self.assertEqual(m.finished(info, 10**11), [1, 2**63 - 1])
+        self.assertTrue(m.listable("a", [1, 2**63 - 1]))
+        self.assertFalse(m.listable("a", [1, 2**63]))
+
+    def test_more_folders_than_are_kept_are_an_error(self):
+        for n in range(4):
+            self.put(f"app{n}/file")
+        up = self.uploader()
+        with mock.patch.object(m, "MAX_FOLDERS", 3):
+            self.assertEqual(self.run_pass(up), "file-unreadable")
+        self.assertEqual(len(self.paths()), 3)
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(len(self.paths()), 4)
+
     def test_a_file_in_a_folder_that_cannot_be_read_now_is_not_lost(self):
         self.put("app/a")
         self.cloud.fail["uploads"] = 503
@@ -816,6 +906,28 @@ class WhatCoreReads(Case):
         up = self.uploader(example["url"])
         up.save()
         self.assertEqual(self.saved(), example)
+
+    def test_the_largest_list_is_one_merod_reads(self):
+        up = self.uploader()
+        seen = [m.MAX_BYTES, 2**63 - 1]
+
+        def path(n):
+            return f"{n:06}".ljust(m.MAX_PATH - 2, "x")
+
+        up.done = {path(n): [*seen, 10**10] for n in range(m.MAX_DONE)}
+        up.bucket = "b" * 63
+        files = {path(n): seen for n in range(m.BATCH_FILES)}
+        up.inflight = {"object": "o" * 512, "md5": "m" * 24, "size": seen[0], "files": files, "at": 10**10}
+        up.save()
+        self.assertLess((self.home / "state.json").stat().st_size, 62 * 2**20)  # of the 64 MiB merod reads
+
+    def test_one_object_holds_no_more_files_than_the_list_has_room_for(self):
+        for n in range(5):
+            self.put(f"{n}.snap")
+            self.put(f"{n}.snap.manifest")
+        with mock.patch.object(m, "BATCH_FILES", 5):
+            self.assertIsNone(self.run_pass())
+        self.assertEqual((self.cloud.puts, len(self.paths())), (3, 10))
 
     def test_nothing_is_listed_before_mdma_confirms_it(self):
         """Also not in a save while mdma is asked, which a report during an upload could make."""

@@ -49,6 +49,8 @@ echo 'BACKUP_UPLOAD_URL="https://github.com"' >"$WORK/env"
 sudo mkdir -p "$LIB"
 sudo cp "${ROLE}/files/calimero-backup-upload.py" "$LIB/uploader.py"
 sudo tee "$LIB/probe.py" >/dev/null <<'PY'
+import ctypes
+import errno
 import importlib.util
 import os
 
@@ -71,6 +73,16 @@ for planted in (backup + "/planted", "/planted"):
     except OSError:
         continue
     raise SystemExit(f"can write {planted}")
+
+class Handle(ctypes.Structure):
+    _fields_ = [("bytes", ctypes.c_uint), ("type", ctypes.c_int), ("handle", ctypes.c_ubyte * 128)]
+
+
+libc = ctypes.CDLL(None, use_errno=True)
+handle, mount, disk = Handle(128), ctypes.c_int(), os.open(backup, os.O_RDONLY)
+assert libc.name_to_handle_at(disk, b"file", ctypes.byref(handle), ctypes.byref(mount), 0) == 0, "no handle to try"
+opened = libc.open_by_handle_at(disk, ctypes.byref(handle), os.O_RDONLY)
+assert (opened, ctypes.get_errno()) == (-1, errno.EPERM), "opens files by handle, past its root"
 spec = importlib.util.spec_from_file_location("uploader", os.path.dirname(__file__) + "/uploader.py")
 uploader = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(uploader)
