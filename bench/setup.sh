@@ -8,7 +8,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 
   -addext "subjectAltName=DNS:storage.googleapis.com,DNS:mdma.bench.test,DNS:oauth2.bench.test" -keyout key.pem -out cert.pem 2>/dev/null
 sudo cp cert.pem /usr/local/share/ca-certificates/bench.crt && sudo update-ca-certificates >/dev/null
 echo "127.0.0.1 storage.googleapis.com mdma.bench.test oauth2.bench.test" | sudo tee -a /etc/hosts >/dev/null
-sudo mkdir -p /mnt/data/tls /mnt/data/backup-upload /backup /usr/local/lib/calimero /run/calimero/backup
+sudo mkdir -p /mnt/data/tls /mnt/data/backup-upload /backup /usr/local/lib/calimero /run/calimero/backup /run/calimero/uploader-root
 sudo useradd --user-group --system --shell /usr/sbin/nologin --no-create-home calimero-backup
 sudo chown calimero-backup: /mnt/data/backup-upload
 sudo chmod 700 /mnt/data/backup-upload /backup
