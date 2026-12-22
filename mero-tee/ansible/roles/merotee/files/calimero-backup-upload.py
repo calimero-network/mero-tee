@@ -11,11 +11,14 @@ The host can write to the backup disk and choose BACKUP_UPLOAD_URL, and mdma
 may lie: nothing but regular files under BACKUP_DIR, which merod has sealed,
 ever leaves. Error codes and counts are logged, never a file's name or a link.
 
-merod must remove files it no longer needs: with over MAX_FILES in the
-directory nothing is uploaded, and an error says so from MANY_FILES on. It reads
-STATE_FILE to know which it may remove, so `done` there holds confirmed uploads
-to that `url` and `bucket` only, at any moment. scripts/ci/tests/fixtures/ has
-an example. Another layout needs another STATE_FORMAT.
+merod removes files it no longer needs. It reads STATE_FILE to know which it may
+remove, so `done` there holds confirmed uploads to that `url` and `bucket` only,
+at any moment. scripts/ci/tests/fixtures/ has an example. Another layout needs
+another STATE_FORMAT.
+
+The directory may hold any number of files: only the MAX_WAITING that wait the
+longest are kept in memory, and the next ones once those are uploaded. New files
+wait while MAX_DONE uploaded ones are still there; merod removing some ends that.
 
 Environment: BACKUP_DIR, BACKUP_UPLOAD_URL, STATE_FILE, NODE_KEY_FILE.
 """
@@ -25,6 +28,7 @@ import contextlib
 import hashlib
 import http.client
 import json
+import math
 import os
 import stat
 import subprocess
@@ -45,8 +49,9 @@ CHUNK = 2**20
 BYTES_PER_SECOND = 64 * 2**20
 REPORT_SECONDS = 300  # a report this often also while one large file is on its way
 LOST_SECONDS = 3600  # how long a file lost before its upload stays an error: mdma's alert needs 30 minutes
-MANY_FILES = 100_000
-MAX_FILES = 250_000
+MANY_FILES = 100_000  # an error from here on: merod is not removing what it should
+MAX_WAITING = 50_000
+MAX_DONE = 300_000  # merod reads at most 64 MiB of STATE_FILE, and this unit has a MemoryMax
 HTTP_TIMEOUT_SECONDS = 60
 STATE_FORMAT = 1  # merod removes nothing for a number it does not know
 MAX_ANSWER_BYTES = 65536
@@ -98,35 +103,39 @@ def open_under(root, path):
         os.close(fd)
 
 
-def scan(root, now):
-    """The finished files under `root` as {relative path: [size, mtime_ns]}, and the paths that cannot be read."""
-    found, unreadable, folders = {}, set(), [""]
+def finished(info, now):
+    """[size, mtime_ns] of a regular file that is not being written any more, else None."""
+    # Later than `now` is a file written during this scan, unless the clock was wrong.
+    settled = now - info.st_mtime >= SETTLE_SECONDS or info.st_mtime > time.time()
+    return [info.st_size, info.st_mtime_ns] if stat.S_ISREG(info.st_mode) and settled else None
+
+
+def scan(root, now, unreadable):
+    """Each finished file under `root`: its relative path, [size, mtime_ns], and the same of its other half.
+
+    A snapshot and its manifest are halves of one backup. Paths that cannot be read are added to `unreadable`."""
+    folders = [""]
     while folders:
         folder = folders.pop()
         try:
             fd = open_folder(root, folder)
             try:
-                names = os.listdir(fd)
-                for name in names:
-                    if name.startswith(".") or name.endswith(".tmp") or name == "lost+found":
-                        continue
-                    path = f"{folder}/{name}" if folder else name
-                    try:
-                        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                    except FileNotFoundError:
-                        continue
-                    except OSError:
-                        unreadable.add(path)
-                        continue
-                    if stat.S_ISDIR(info.st_mode):
-                        folders.append(path)
-                    # Later than `now` is a file written during this scan, unless the clock was wrong.
-                    elif stat.S_ISREG(info.st_mode) and (
-                        now - info.st_mtime >= SETTLE_SECONDS or info.st_mtime > time.time()
-                    ):
-                        found[path] = [info.st_size, info.st_mtime_ns]
-                    if len(found) > MAX_FILES:
-                        raise Failed("too-many-files")
+                with os.scandir(fd) as entries:
+                    for name in (entry.name for entry in entries):
+                        if name.startswith(".") or name.endswith(".tmp") or name == "lost+found":
+                            continue
+                        path = f"{folder}/{name}" if folder else name
+                        try:
+                            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue
+                        except OSError:
+                            unreadable.add(path)
+                            continue
+                        if stat.S_ISDIR(info.st_mode):
+                            folders.append(path)
+                        elif seen := finished(info, now):
+                            yield path, seen, other_half(fd, name, now)
             finally:
                 os.close(fd)
         except OSError as error:
@@ -134,7 +143,19 @@ def scan(root, now):
                 raise Failed("backup-dir-unreadable") from error
             if not isinstance(error, FileNotFoundError):
                 unreadable.add(folder)
-    return found, unreadable
+
+
+def other_half(fd, name, now):
+    if name.endswith(SNAPSHOT):
+        other = name + MANIFEST
+    elif name.endswith(SNAPSHOT + MANIFEST):
+        other = name.removesuffix(MANIFEST)
+    else:
+        return None
+    try:
+        return finished(os.stat(other, dir_fd=fd, follow_symlinks=False), now)
+    except OSError:
+        return None
 
 
 def tar_stream(root, batch):
@@ -260,7 +281,10 @@ class Uploader:
             # Now, not with the first save: merod must not go by it meanwhile.
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(state_file)
-        self.present, self.unreadable, self.skipped = {}, set(), set()
+        self.waiting = []  # (since when, path, {path: [size, mtime_ns]} of what goes together), oldest first
+        self.more = math.inf  # since when files wait that only the next look finds
+        self.held = math.inf  # since when files wait that cannot go now
+        self.skipped = set()
         self.expected = set()  # not uploaded when last seen: must still be there
         self.lost_at = None
         self.error = self.last_error = None
@@ -289,23 +313,17 @@ class Uploader:
         except OSError as error:
             raise Failed("state-unwritable") from error
 
-    def sent(self, path):
-        """Whether the file as it is now was uploaded, at any time."""
-        return path in self.done and self.done[path][:2] == self.present[path]
-
-    def due(self, now):
-        """{path: since when it has been waiting}, for every file not uploaded as it is now, or not for a week."""
-        waiting = {}
-        for path, (_, mtime_ns) in self.present.items():
-            if not self.sent(path):
-                waiting[path] = mtime_ns // 10**9
-            elif not 0 <= now - self.done[path][2] < REFRESH_SECONDS:
-                waiting[path] = self.done[path][2] + REFRESH_SECONDS
-        return waiting
+    def since(self, path, seen, now):
+        """Since when the file waits: not uploaded as it is now, or not for a week. None when it does not."""
+        entry = self.done.get(path)
+        if entry is None or entry[:2] != seen:
+            return seen[1] // 10**9
+        return None if 0 <= now - entry[2] < REFRESH_SECONDS else entry[2] + REFRESH_SECONDS
 
     def pending_since(self, now, leaving):
-        waiting = [since for path, since in self.due(now).items() if leaving.get(path) != self.present[path]]
-        return max(0, min(int(now), *waiting)) if waiting else None
+        waits = [since for since, path, files in self.waiting if leaving.get(path) != files[path]]
+        oldest = min(*waits, self.more, self.held) if waits else min(self.more, self.held)
+        return None if oldest == math.inf else max(0, min(int(now), oldest))
 
     def disk_free_percent(self):
         """Of the backup disk, by space or by number of files, whichever is less."""
@@ -325,6 +343,7 @@ class Uploader:
         if bucket != self.bucket:
             before = self.bucket, self.done
             if self.done:
+                self.more = int(time.time())
                 log("mdma uses another bucket; uploading everything to it")
             self.bucket, self.done = bucket, {}
             try:
@@ -334,20 +353,19 @@ class Uploader:
                 raise
         return confirmed
 
-    def next_batch(self, waiting):
-        """The longest-waiting files that fit in one object; a larger file goes alone.
-
-        A snapshot goes only together with its manifest: without one a restore cannot check it."""
-        batch, total = {}, 0
-        for path in sorted(waiting, key=lambda p: (waiting[p], p)):
-            together = [path, path + MANIFEST] if path.endswith(SNAPSHOT) else [path]
-            if any(p not in self.present or p in self.skipped for p in together):
+    def next_batch(self):
+        """The longest-waiting files that fit in one object; a larger file goes alone."""
+        batch, total, room = {}, 0, MAX_DONE - len(self.done)
+        for _, _, files in self.waiting:
+            new = sum(path not in self.done for path in files)
+            if any(path in self.skipped for path in files) or new > max(0, room):
                 continue
-            size = sum(self.present[p][0] for p in together if p not in batch)
+            size = sum(seen[0] for seen in files.values())
             if batch and total + size > BATCH_BYTES:
                 break
-            batch |= {p: self.present[p] for p in together}
+            batch |= files
             total += size
+            room -= new
         return batch
 
     def paced(self, chunks):
@@ -377,7 +395,9 @@ class Uploader:
                 raise
             confirmed = False
         if confirmed:
-            self.done = self.done | {path: [*seen, sent["at"]] for path, seen in files.items()}
+            self.done |= {path: [*seen, sent["at"]] for path, seen in files.items()}
+            now = time.time()
+            self.waiting = [w for w in self.waiting if self.since(w[1], w[2][w[1]], now) is not None]
         self.inflight = None
         # merod may remove a file once an earlier upload of it was confirmed.
         if any(self.gone(path) and self.done.get(path, [])[:2] != seen for path, seen in files.items()):
@@ -386,10 +406,14 @@ class Uploader:
         return confirmed
 
     def gone(self, path):
-        """Whether the file is not there any more, rather than in a folder that cannot be read now."""
-        if path in self.present:
-            return False
-        return not any(path == broken or path.startswith(broken + "/") for broken in self.unreadable)
+        """Whether the file is not there any more, rather than unreadable now."""
+        try:
+            os.lstat(os.path.join(self.root, path))
+        except (FileNotFoundError, NotADirectoryError):
+            return True
+        except OSError:
+            pass
+        return False
 
     def lost(self):
         log("a file disappeared before it was uploaded")
@@ -397,21 +421,61 @@ class Uploader:
         self.error = "file-lost"
 
     def look(self):
-        """Read the backup directory, and note what is wrong with it."""
+        """Read the backup directory: what waits the longest, and what is wrong with it."""
+        now, unreadable, count, here = time.time(), set(), 0, set()
         inflight = self.inflight["files"] if self.inflight else {}
-        self.expected |= {path for path in self.present if path not in inflight and not self.sent(path)}
-        self.present = {}
-        self.present, self.unreadable = scan(self.root, time.time())
-        if len(self.present) > MANY_FILES:
+        self.expected |= {
+            path
+            for _, _, files in self.waiting
+            for path, seen in files.items()
+            if path not in inflight and self.done.get(path, [])[:2] != seen
+        }
+        self.waiting, self.more, self.held = [], math.inf, math.inf
+        full = self.full()
+        for path, seen, other in scan(self.root, now, unreadable):
+            count += 1
+            if path in self.done:
+                here.add(hash(path))  # not the path, of which there may be MAX_DONE
+            since = self.since(path, seen, now)
+            if since is None:
+                continue
+            files = {path: seen}
+            if path.endswith(SNAPSHOT):
+                # Only together: without its manifest a restore cannot check it.
+                files[path + MANIFEST] = other
+            elif other and self.since(path.removesuffix(MANIFEST), other, now) is not None:
+                continue  # goes with its snapshot
+            if None in files.values() or (full and path not in self.done) or not self.skipped.isdisjoint(files):
+                self.held = min(self.held, since)
+                continue
+            self.waiting.append((since, path, files))
+            if len(self.waiting) == 2 * MAX_WAITING:
+                self.keep_oldest()
+        self.keep_oldest()
+        if len(here) < len(self.done):
+            self.done = {p: entry for p, entry in self.done.items() if hash(p) in here or p in inflight}
+        if full and not self.full():
+            self.more = min(self.more, self.held)
+        if count > MANY_FILES:
             self.error = "too-many-files"
-        if self.unreadable:
+        if unreadable:
             self.error = "file-unreadable"
-        missing = {path for path in self.expected if path not in self.present}
+        found = {path for _, _, files in self.waiting for path in files}
+        missing = {path for path in self.expected if path not in found}
         self.expected = {path for path in missing if not self.gone(path)}
         if len(self.expected) < len(missing):
             self.lost()
         elif self.lost_at is not None and time.monotonic() - self.lost_at < LOST_SECONDS:
             self.error = "file-lost"
+
+    def full(self):
+        return len(self.done) > MAX_DONE - 2  # no room for a snapshot and its manifest
+
+    def keep_oldest(self):
+        self.waiting.sort(key=lambda w: w[:2])
+        if len(self.waiting) > MAX_WAITING:
+            self.more = min(self.more, self.waiting[MAX_WAITING][0])
+            del self.waiting[MAX_WAITING:]
 
     def upload(self, batch, now):
         sha256, md5, size = hashlib.sha256(), hashlib.md5(usedforsecurity=False), 0
@@ -453,10 +517,18 @@ class Uploader:
             self.look()
             if self.inflight:
                 self.settle()
-            self.done = {path: seen for path, seen in self.done.items() if path in self.present}
-            while batch := self.next_batch(self.due(now := time.time())):
+            looked = False
+            while True:
+                batch = self.next_batch()
+                if not batch:
+                    if looked or self.more == math.inf:
+                        break
+                    self.look()
+                    looked = True
+                    continue
+                looked = False
                 try:
-                    self.upload(batch, now)
+                    self.upload(batch, time.time())
                 except FileChanged as changed:
                     # Left for the next pass, so one unreadable file never holds up the rest.
                     log("a file changed or could not be read")
