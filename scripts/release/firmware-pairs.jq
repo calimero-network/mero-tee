@@ -1,11 +1,13 @@
-# A firmware pair is {"mrtd": <96 hex>, "rtmr0": <96 hex>}. A list holds 1 to 32
-# distinct pairs; \A..\z because `$` also matches before a trailing newline.
-def firmware_pairs_ok:
-  type == "array" and length >= 1 and length <= 32
-  and all(.[]; type == "object"
+# Distinct {"mrtd": <96 hex>, "rtmr0": <96 hex>} objects; \A..\z because `$`
+# also matches before a trailing newline.
+def distinct_pairs:
+  type == "array" and all(.[]; type == "object"
     and (.mrtd | type == "string" and test("\\A[0-9A-Fa-f]{96}\\z"))
     and (.rtmr0 | type == "string" and test("\\A[0-9A-Fa-f]{96}\\z")))
   and (map([.mrtd, .rtmr0] | map(ascii_downcase)) | length == (unique | length));
+
+# A policy lists 1 to 32 of them.
+def firmware_pairs_ok: distinct_pairs and length >= 1 and length <= 32;
 
 def pairs_lowered: map({mrtd: (.mrtd | ascii_downcase), rtmr0: (.rtmr0 | ascii_downcase)});
 
@@ -14,7 +16,7 @@ def firmware_pairs_lower:
 
 # `$retired` is retired-firmware-pairs.json read with --slurpfile. Keeps the pairs it does not name.
 def unretired($retired):
-  if ($retired | length) == 1 and ($retired[0] | . == [] or firmware_pairs_ok)
+  if ($retired | length) == 1 and ($retired[0] | distinct_pairs)
   then ($retired[0] | pairs_lowered) as $r | map(select(([.] | pairs_lowered) - $r != []))
   else error("retired-firmware-pairs.json is not a list of firmware pairs") end;
 

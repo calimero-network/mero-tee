@@ -261,6 +261,14 @@ for bad in '[{"mrtd": "abc", "rtmr0": "abc"}]' '{}' "$(pairs 1 1 | jq -c .)"; do
   fi
 done
 
+# Only an asset without the key predates pairs; a null list is malformed.
+reset
+asset_legacy mero-tee-v2.3.1 2
+jq '.profiles["locked-read-only"].allowed_firmware = null' "${FAKE}/mero-tee-v2.3.1/published-mrtds.json" > "${TMP}/null.json"
+mv -f "${TMP}/null.json" "${FAKE}/mero-tee-v2.3.1/published-mrtds.json"
+releases mero-tee-v2.3.1
+expect_fail "an asset with a null pair list" 1
+
 # A retired pair is never listed again. Runs a copy of the scripts beside its own deny list.
 cp -R "${REPO_ROOT}/scripts/release" "${TMP}/release"
 COLLECT="${TMP}/release/collect-firmware-pairs.sh"
@@ -280,7 +288,12 @@ for bad in '' '{}' '[{"mrtd": "abc", "rtmr0": "abc"}]' 'not json'; do
 done
 rm -f "${DENY}"
 expect_fail "a missing deny list" 1
-report "[]" "$(jq -c . "${REPO_ROOT}/scripts/release/retired-firmware-pairs.json" 2>/dev/null || echo missing)" "the committed deny list starts empty"
+releases
+# shellcheck disable=SC2046 # one word per pair
+pairs $(seq 2 41) >| "${DENY}"
+expect_pairs "a deny list may outgrow a policy's 32 pairs" 1 1
+cp -f "${REPO_ROOT}/scripts/release/retired-firmware-pairs.json" "${DENY}"
+expect_pairs "the committed deny list is valid" 9 9
 
 if [[ "${failures}" -gt 0 ]]; then
   echo "${failures} check(s) failed"

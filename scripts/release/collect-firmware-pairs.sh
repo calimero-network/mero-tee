@@ -103,7 +103,9 @@ asset_pairs() {
     legacy="[{mrtd: (${legacy_mrtd}), rtmr0: (${legacy_rtmr0})}]"
   fi
   # shellcheck disable=SC2016 # jq program, not shell
-  jqp -ce --slurpfile retired "${retired_file}" 'include "firmware-pairs"; ('"${pairs_path}"') as $p | (if $p != null then $p else '"${legacy}"' end) | firmware_pairs_lower | unretired($retired)' "${file}"
+  jqp -ce --slurpfile retired "${retired_file}" 'include "firmware-pairs";
+    path('"${pairs_path}"') as $at | (if getpath($at[:-1]) | has($at[-1]) then getpath($at) else '"${legacy}"' end)
+    | firmware_pairs_lower | unretired($retired)' "${file}"
 }
 
 work="$(mktemp -d)"
