@@ -66,6 +66,9 @@ has the rationale.
    checked that the quote carries **exactly its own** MRTD and RTMR0–3 and is not
    a debug TD. The joiner checks the giver the same way. Wait for
    `clusterRootReady: true` on each replica, and add its internal IP to the name.
+   Three of the five must report `countersReady: true` within two hours of the
+   first replica's start; past that the rest can never sync, and the cluster has
+   to be created again.
 
 4. **Clear `kms-bootstrap` on the first replica** (set it to `false`). It already
    holds the root and reads the key only at boot, but no VM that could ever boot

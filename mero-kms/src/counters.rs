@@ -57,12 +57,11 @@ pub(crate) const PEER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Largest counter answer a replica reads from another (a whole map, on sync).
 pub(crate) const MAX_COUNTER_ANSWER_BYTES: usize = 64 * 1024 * 1024;
 /// How long after the root was made a joiner may still become ready in genesis.
-pub(crate) const GENESIS_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// Longer than a deployer takes to replace replicas that fail to join.
+pub(crate) const GENESIS_WINDOW: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// Pause between reads that check the counters, once one has worked.
 const READ_CHECK_INTERVAL: Duration = Duration::from_secs(30);
-/// No node's key path: these always hold a profile and a peer id.
-const READ_CHECK_PATH: &str = "read-check";
 
 const READ_DOMAIN: &[u8] = b"mero-kms/counters/read/v1";
 const MERGE_DOMAIN: &[u8] = b"mero-kms/counters/merge/v1";
@@ -156,6 +155,18 @@ impl Inner {
         self.genesis_until
             .and_then(|until| until.checked_duration_since(Instant::now()))
             .filter(|left| !left.is_zero())
+    }
+
+    /// One cluster's counters, or all of them.
+    fn held(&self, key_path: Option<&str>) -> CounterMap {
+        match key_path {
+            Some(path) => self
+                .map
+                .get(path)
+                .map(|c| CounterMap::from([(path.to_owned(), c.clone())]))
+                .unwrap_or_default(),
+            None => self.map.clone(),
+        }
     }
 
     fn learn_formed(&mut self) {
@@ -310,10 +321,12 @@ impl Counters {
         self.readable.load(Ordering::Relaxed)
     }
 
-    /// Read as a node's request does, and keep whether it worked. The first
-    /// one that hears every replica also forms the cluster.
+    /// Merge every counter a majority holds, and keep whether it worked. A
+    /// replica synced before the others could reach it: this brings it the
+    /// writes in between. The first check to hear every replica also forms the
+    /// cluster.
     pub(crate) async fn check_read(&self, backend: &TdxBackend) -> bool {
-        let result = self.read(backend, READ_CHECK_PATH).await;
+        let result = self.majority_view(backend, None).await;
         let works = result.is_ok();
         if self.readable.swap(works, Ordering::Relaxed) != works {
             match result {
@@ -345,14 +358,7 @@ impl Counters {
         if body.formed {
             inner.learn_formed();
         }
-        let counters = match &body.key_path {
-            Some(path) => inner
-                .map
-                .get(path)
-                .map(|c| CounterMap::from([(path.clone(), c.clone())]))
-                .unwrap_or_default(),
-            None => inner.map.clone(),
-        };
+        let counters = inner.held(body.key_path.as_deref());
         let answer = self.answer_body(&inner, body.nonce_b64, counters);
         drop(inner);
         sign(&*key, ANSWER_DOMAIN, &answer)
@@ -476,12 +482,22 @@ impl Counters {
         backend: &TdxBackend,
         key_path: &str,
     ) -> Result<ClusterCounters, ServiceError> {
+        let mut view = self.majority_view(backend, Some(key_path)).await?;
+        Ok(view.remove(key_path).unwrap_or_default())
+    }
+
+    /// `key_path`'s counters, or every cluster's, as a majority holds them.
+    async fn majority_view(
+        &self,
+        backend: &TdxBackend,
+        key_path: Option<&str>,
+    ) -> Result<CounterMap, ServiceError> {
         self.require_ready()?;
-        let mut view = self.lock().map.get(key_path).cloned().unwrap_or_default();
+        let mut view = self.lock().held(key_path);
         if self.replicas == 1 {
             return Ok(view);
         }
-        let (nonce_b64, signed) = self.read_request(backend, Some(key_path))?;
+        let (nonce_b64, signed) = self.read_request(backend, key_path)?;
         let answers = self
             .round(backend, "cluster/counters/read", &nonce_b64, &signed)
             .await?;
@@ -508,12 +524,10 @@ impl Counters {
             )));
         }
         for answer in ready {
-            if let Some(theirs) = answer.counters.get(key_path) {
-                view.merge(theirs)?;
-            }
+            merge_map(&mut view, &answer.counters)?;
         }
         // Keep what the majority knew: a later read here starts from it.
-        let _ = merge_cluster(&mut self.lock().map, key_path, &view)?;
+        merge_map(&mut self.lock().map, &view)?;
         Ok(view)
     }
 

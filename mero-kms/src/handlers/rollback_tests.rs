@@ -489,6 +489,39 @@ async fn a_cluster_outlives_every_replica_it_started_with() {
     }
 }
 
+/// Successors sync before the others can reach them. Once behind the name they
+/// catch up, so the replicas they stand in for can all go at once.
+#[tokio::test]
+async fn successors_catch_up_on_writes_made_before_they_were_reachable() {
+    for replicas in [3, 5] {
+        let mut cluster = Named::form(replicas).await;
+        assert!(cluster.all_read().await);
+        let before = cluster.name.lock().unwrap().clone();
+        for _ in 0..replicas {
+            cluster.join().await;
+        }
+        let after = std::mem::replace(&mut *cluster.name.lock().unwrap(), before);
+        let session = Session::new(&cluster.served[0].tdx, &peer_id());
+        let first = cluster.served[0].app.clone();
+        assert_eq!(
+            session.send(&first, "/rollback/raise", 0, 5).await,
+            Ok((0, 0, 5))
+        );
+
+        *cluster.name.lock().unwrap() = after;
+        assert!(cluster.all_read().await);
+        for _ in 0..replicas {
+            cluster.lose(0).await;
+        }
+        for successor in &cluster.served {
+            assert_eq!(
+                session.send(&successor.app, "/rollback/raise", 0, 1).await,
+                Ok((0, 0, 5))
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn health_says_when_the_counters_can_no_longer_be_read() {
     let mut cluster = Named::form(3).await;

@@ -113,7 +113,7 @@ refuses to start on a store below it (core `docs/specs/rollback-protection.md`).
   majority of ready replicas' counters. While a cluster is brought up, the
   bootstrap replica starts ready in *genesis*, and a joiner that hears only empty
   genesis replicas joins it; genesis ends once one round hears every replica
-  ready (needed before the first write), and 10 minutes after the root was made.
+  ready (needed before the first write), and 2 hours after the root was made.
   Limits: `MAX_COUNTER_CLUSTERS` (10 000), `MAX_COUNTER_NODES_PER_CLUSTER` (1024),
   `MAX_REPLICAS` (15).
 - **Replica count:** `kms-init` sets `MERO_KMS_REPLICAS` from the `kms-replicas`
@@ -124,8 +124,11 @@ refuses to start on a store below it (core `docs/specs/rollback-protection.md`).
   included, the same `kms-peers`: one `http` name whose A record holds every ready
   replica. The name is looked up for each request, and a replica that finds
   itself behind it counts once. A fixed list of addresses goes stale.
-- **`countersReadable`** on `/health` is whether this replica's last read check
-  (every 30 seconds) reached a majority. Send nodes to a new cluster only once every
+- **`countersReadable`** on `/health` is whether this replica's last check reached
+  a majority. The check runs every 30 seconds and merges every counter that majority
+  holds, so a replica catches up on writes made before the others could reach it.
+  Retire a working replica only once its replacement has been behind the name for
+  two minutes and reports `true`. Send nodes to a new cluster only once every
   replica reports it `true`.
 - **Trust:** the count and the peers are instance metadata. Whoever runs the VMs
   can set a count of 1, or run more genuine replicas than the count and split
