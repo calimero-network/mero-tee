@@ -34,7 +34,7 @@ trap cleanup EXIT
 # As the role makes it.
 getent passwd calimero-backup >/dev/null \
   || sudo useradd --user-group --system --shell /usr/sbin/nologin --no-create-home calimero-backup
-mkdir -p "$DATA/backup-upload" "$DATA/tls" "$DATA/merod" "$WORK/backup" "$WORK/recovery"
+mkdir -p "$DATA/backup-upload" "$DATA/tls" "$DATA/merod" "$WORK/backup" "$WORK/recovery" "$WORK/root"
 openssl ecparam -name prime256v1 -genkey -noout -out "$DATA/tls/key.pem"
 echo store >"$DATA/merod/db"
 echo sealed >"$WORK/backup/file"
@@ -82,7 +82,7 @@ except uploader.Refused:
 PY
 # The real unit, with this test's paths, the probe, and one run instead of a loop.
 sed -e "s#/mnt/data#${DATA}#g" -e "s#/run/calimero/backup-upload.env#${WORK}/env#" \
-    -e "s#/run/calimero/backup#${WORK}/backup#" \
+    -e "s#/run/calimero/backup#${WORK}/backup#" -e "s#/run/calimero/uploader-root#${WORK}/root#" \
     -e "s#/usr/local/lib/calimero/backup-upload.py#${LIB}/probe.py#" \
     -e '/calimero-init.service/d' -e '/^Restart/d' \
     -e "s#^\[Service\]\$#[Service]\nType=oneshot\nEnvironment=DATA=${DATA}#" "$UNIT" \
@@ -119,6 +119,7 @@ run_block "https://manager.example.test" /backup || fail "a good URL was refused
 [[ "$(cat "$WORK/init/did")" == "mount --bind /backup $WORK/init/backup
 chown -R calimero-backup: $WORK/init/backup-upload" ]] || fail "the uploader is not given its disk and state"
 run_block "https://manager.example.test" /unmountable && fail "went on without the backup disk"
+[[ -d "$WORK/init/uploader-root" ]] || fail "no root for the uploader"
 run_block "" /backup || fail "no URL must be fine"
 [[ ! -e "$WORK/init/backup-upload.env" ]] || fail "configured without a URL"
 run_block "https://manager.example.test" "" && fail "accepted without backup-dir"

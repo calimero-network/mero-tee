@@ -25,9 +25,10 @@ MemoryMax=512M
 User=calimero-backup
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH
 AmbientCapabilities=CAP_DAC_READ_SEARCH
-# So it is given an empty root and only what it needs: programs, name lookup, the
-# backups read-only (calimero-init binds their disk there) and its own state.
-TemporaryFileSystem=/:ro
+# So its root is an empty folder with only what it needs: programs, name lookup,
+# the backups read-only and its own state. calimero-init makes the folder and
+# binds the backup disk where this unit can name it.
+RootDirectory=/run/calimero/uploader-root
 MountAPIVFS=yes
 BindReadOnlyPaths=/usr /bin /lib -/lib64 /etc/ssl /etc/resolv.conf /etc/hosts /etc/nsswitch.conf
 BindReadOnlyPaths=/run/calimero/backup
