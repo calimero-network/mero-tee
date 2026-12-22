@@ -87,7 +87,7 @@ A run that never started (`startup_failure`) cannot be re-run: land a commit on 
    on real TDX VMs (the same check as a
    [branch build](#branch-builds--node-image-mkosiyaml) with `role: kms`). The
    bootstrap replica generates a root, the second joins, both must report the same
-   transport key and `countersReadable: true`, and Intel Trust Authority verifies both quotes. Their MRTD and
+   transport key, the second must report `countersReadable: true`, and Intel Trust Authority verifies both quotes. Their MRTD and
    RTMR0–3 are the KMS measurements the release publishes. The bootstrap
    replica's RTMR1–3 must also be the ones `compute_rtmr.py` computed from the
    build before it booted. An image that is not proven this way is deleted.

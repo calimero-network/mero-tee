@@ -278,8 +278,8 @@ if [[ -z "${second}" ]]; then
   exit 1
 fi
 wait_for clusterRootReady joiner "${second_ip}"
+# Not the bootstrap: it looked the joiner up before it existed and may have the miss cached.
 wait_for countersReadable joiner "${second_ip}"
-wait_for countersReadable bootstrap "${first_ip}"
 
 measure bootstrap "${first_ip}" true
 measure joiner "${second_ip}" true

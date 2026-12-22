@@ -110,10 +110,11 @@ hand a joiner a root they chose, and then know every key it derives.
 
 1. The joiner generates an ephemeral X25519 keypair and asks a peer for a
    nonce.
-2. The joiner sends a quote with `report_data = SHA-256(nonce ‖ joiner_pub)`.
+2. The joiner sends a quote with `report_data` binding the nonce,
+   `joiner_pub` and its replica count.
 3. The giver verifies the quote (`dcap-qvl` against Intel PCS, as
    `calimero-tee-attestation` does today) and checks that its measurements
-   equal the giver's own.
+   equal the giver's own, and that the replica count does too.
 4. The giver HPKE-encrypts the root to `joiner_pub` and returns the ciphertext,
    the HPKE encapsulated key, and its own quote with
    `report_data = SHA-256(nonce ‖ joiner_pub ‖ enc)`.

@@ -134,8 +134,9 @@ refuses to start on a store below it (core `docs/specs/rollback-protection.md`).
   root only to a joiner whose quote carries the giver's own count, so every replica
   of a cluster has the count its first one was given, and changing it on a VM only
   keeps that VM out. Whoever runs the VMs can still create the cluster with a count
-  of 1, or run more genuine replicas than the count and split them, and have a
-  stale counter answered. Counters stop a rollback by the host
+  of 1, run more genuine replicas than the count and split them, or, within two
+  hours of the first replica's start, replace replicas while cutting off one that
+  never heard the cluster form, and have a stale counter answered. Counters stop a rollback by the host
   of a node, not by the host of the KMS.
 - What `/rollback/*` logs: raises at DEBUG, a forced rollback as `Forced a
   rollback` (WARN) with the peer, node, mark and epoch; refusals as `Refused a
