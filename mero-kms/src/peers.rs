@@ -3,11 +3,18 @@
 //! A cluster replaces replicas while it runs, so a peer named by a DNS name
 //! stands for every address behind it, looked up again on each use.
 
+use std::collections::HashSet;
 use std::net::IpAddr;
 #[cfg(test)]
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tracing::warn;
+
+use crate::counters::MAX_REPLICAS;
+
+/// Most addresses asked at once: a full cluster, each with a successor.
+const MAX_ADDRESSES: usize = 2 * MAX_REPLICAS;
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The configured peers (`MERO_KMS_PEERS`), as base URLs.
@@ -51,8 +58,21 @@ impl Peers {
             }
             out.extend(found.into_iter().filter_map(|ip| at_address(url, ip)));
         }
-        out
+        distinct(out)
     }
+}
+
+fn distinct(addresses: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out: Vec<String> = addresses
+        .into_iter()
+        .filter(|address| seen.insert(address.clone()))
+        .collect();
+    if out.len() > MAX_ADDRESSES {
+        warn!("{} peers named, asking only {MAX_ADDRESSES}", out.len());
+        out.truncate(MAX_ADDRESSES);
+    }
+    out
 }
 
 /// The addresses of an `http` peer's name. An `https` peer keeps its name,
@@ -106,6 +126,18 @@ mod tests {
         ] {
             assert_eq!(addresses(url).await, [url]);
         }
+    }
+
+    #[tokio::test]
+    async fn an_address_named_twice_is_asked_once() {
+        let peers = Peers::new(vec!["http://10.0.0.5:8080".to_owned(); 3]);
+        assert_eq!(peers.addresses().await, ["http://10.0.0.5:8080"]);
+    }
+
+    #[tokio::test]
+    async fn no_more_than_two_full_clusters_are_asked() {
+        let urls = (0..40).map(|i| format!("http://10.0.0.{i}:8080")).collect();
+        assert_eq!(Peers::new(urls).addresses().await.len(), 30);
     }
 
     #[test]

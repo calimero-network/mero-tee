@@ -57,7 +57,8 @@ pub(crate) const PEER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Largest counter answer a replica reads from another (a whole map, on sync).
 pub(crate) const MAX_COUNTER_ANSWER_BYTES: usize = 64 * 1024 * 1024;
 /// How long after the root was made a joiner may still become ready in genesis.
-/// Longer than a deployer takes to replace replicas that fail to join.
+/// Longer than a deployer takes to replace replicas that fail to join. It holds
+/// only for a cluster no replica of which has formed or holds a counter.
 pub(crate) const GENESIS_WINDOW: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// Pause between reads that check the counters, once one has worked.
@@ -318,6 +319,10 @@ impl Counters {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn replicas(&self) -> u64 {
+        self.replicas as u64
     }
 
     fn majority(&self) -> usize {

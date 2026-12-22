@@ -11,7 +11,7 @@
 //!
 //! 1. The joiner asks a peer for a single-use nonce (`POST /cluster/nonce`).
 //! 2. It sends `POST /cluster/join` with a one-time X25519 key and a quote over
-//!    `nonce ‖ SHA-256(JOIN_DOMAIN ‖ joiner_public)`.
+//!    `nonce ‖ SHA-256(JOIN_DOMAIN ‖ joiner_public ‖ replicas)`.
 //! 3. The giver checks that quote against itself, seals the root to the joiner's
 //!    key under a one-time key of its own, and returns the sealed root with its
 //!    own quote over `nonce ‖ SHA-256(GIVE_DOMAIN ‖ joiner_public ‖
@@ -48,7 +48,7 @@ use crate::measurement::is_debug_td;
 use crate::peers::Peers;
 use crate::policy::AttestationPolicy;
 
-const JOIN_DOMAIN: &[u8] = b"mero-kms/cluster/join/v1";
+const JOIN_DOMAIN: &[u8] = b"mero-kms/cluster/join/v2";
 const GIVE_DOMAIN: &[u8] = b"mero-kms/cluster/give/v1";
 const ROOT_SEAL_DOMAIN: &[u8] = b"mero-kms/cluster/root-seal/v1";
 
@@ -155,7 +155,9 @@ pub struct JoinRequest {
     pub nonce_b64: String,
     /// The joiner's one-time X25519 key.
     pub joiner_public_b64: String,
-    /// The joiner's quote over `nonce ‖ join_binding(joiner_public)`.
+    /// The replica count the joiner was given.
+    pub replicas: u64,
+    /// The joiner's quote over `nonce ‖ join_binding(joiner_public, replicas)`.
     pub quote_b64: String,
 }
 
@@ -171,10 +173,11 @@ pub struct JoinResponse {
 }
 
 /// What the joiner's quote commits to after the nonce.
-fn join_binding(joiner_public: &[u8; 32]) -> [u8; 32] {
+fn join_binding(joiner_public: &[u8; 32], replicas: u64) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(JOIN_DOMAIN);
     hasher.update(joiner_public);
+    hasher.update(replicas.to_be_bytes());
     hasher.finalize().into()
 }
 
@@ -317,6 +320,17 @@ fn check_peer(
     Ok(())
 }
 
+/// The count comes from unmeasured metadata: a joiner with a smaller one would
+/// take fewer replicas for a majority, or, with 1, never ask the others.
+fn check_replicas(theirs: u64, own: u64) -> Result<(), ServiceError> {
+    if theirs == own {
+        return Ok(());
+    }
+    Err(ServiceError::InvalidAttestationRequest(format!(
+        "this cluster has {own} replicas, the joiner was given a count of {theirs}"
+    )))
+}
+
 /// Verify `quote` against `nonce ‖ binding` and apply the "same as me" rule.
 async fn verify_peer(
     tdx: &TdxBackend,
@@ -376,9 +390,10 @@ pub(crate) async fn join_handler(
         &state.config.attestation_policy,
         &quote,
         &nonce,
-        &join_binding(&joiner_public),
+        &join_binding(&joiner_public, request.replicas),
     )
     .await
+    .and_then(|()| check_replicas(request.replicas, state.counters.replicas()))
     .inspect_err(|e| {
         warn!("Refused a cluster join: {e}");
         tdx.record_join_refusal(e.to_string());
@@ -417,6 +432,7 @@ async fn join_from(
     tdx: &TdxBackend,
     policy: &AttestationPolicy,
     peer: &str,
+    replicas: u64,
 ) -> Result<Root, ServiceError> {
     let peer = peer.trim_end_matches('/');
     let fail =
@@ -437,7 +453,7 @@ async fn join_from(
     let joiner_public = MontgomeryPoint::mul_base_clamped(*joiner_secret).0;
     let mut report_data = [0u8; 64];
     report_data[..32].copy_from_slice(&nonce);
-    report_data[32..].copy_from_slice(&join_binding(&joiner_public));
+    report_data[32..].copy_from_slice(&join_binding(&joiner_public, replicas));
     let quote = tdx.quote(report_data).await?;
 
     let response: JoinResponse = client
@@ -445,6 +461,7 @@ async fn join_from(
         .json(&JoinRequest {
             nonce_b64: BASE64.encode(nonce),
             joiner_public_b64: BASE64.encode(joiner_public),
+            replicas,
             quote_b64: BASE64.encode(&quote.quote_bytes),
         })
         .send()
@@ -493,6 +510,7 @@ pub(crate) async fn join_until_ready(
     tdx: Arc<TdxBackend>,
     policy: AttestationPolicy,
     peers: Peers,
+    replicas: u64,
     retry: Duration,
 ) {
     let client = reqwest::Client::builder()
@@ -501,7 +519,7 @@ pub(crate) async fn join_until_ready(
         .expect("a default reqwest client always builds");
     loop {
         for peer in peers.addresses().await {
-            match join_from(&client, &tdx, &policy, &peer).await {
+            match join_from(&client, &tdx, &policy, &peer, replicas).await {
                 Ok(root) => match tdx.set_root(root) {
                     Ok(()) => {
                         info!(%peer, "Joined the cluster");
@@ -736,7 +754,8 @@ mod tests {
             base,
             give_binding(&[1; 32], &[2; 32], &[3; NONCE_LEN], &[9; 48])
         );
-        assert_ne!(join_binding(&[1; 32]), join_binding(&[2; 32]));
+        assert_ne!(join_binding(&[1; 32], 3), join_binding(&[2; 32], 3));
+        assert_ne!(join_binding(&[1; 32], 3), join_binding(&[1; 32], 1));
     }
 
     #[test]
@@ -795,7 +814,8 @@ mod tests {
 
         use super::*;
         use crate::backend::test_tdx_backend_with_rtmr3;
-        use crate::handlers::create_router;
+        use crate::counters::Counters;
+        use crate::handlers::create_router_with;
         use crate::Config;
 
         fn config() -> Config {
@@ -807,7 +827,12 @@ mod tests {
         }
 
         async fn serve(tdx: Arc<TdxBackend>) -> SocketAddr {
-            let app = create_router(config(), tdx);
+            serve_one_of(1, tdx).await
+        }
+
+        async fn serve_one_of(replicas: usize, tdx: Arc<TdxBackend>) -> SocketAddr {
+            let counters = Arc::new(Counters::new(replicas, Peers::default()));
+            let app = create_router_with(config(), tdx, counters);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             drop(tokio::spawn(
@@ -828,6 +853,7 @@ mod tests {
                     Arc::clone(&joiner),
                     policy(),
                     Peers::new(vec![format!("http://{addr}")]),
+                    1,
                     Duration::from_millis(100),
                 ),
             )
@@ -851,7 +877,8 @@ mod tests {
             let addr = serve(giver).await;
             let joiner = test_tdx_backend(None);
             let client = reqwest::Client::new();
-            let refused = join_from(&client, &joiner, &policy(), &format!("http://{addr}")).await;
+            let refused =
+                join_from(&client, &joiner, &policy(), &format!("http://{addr}"), 1).await;
             assert!(refused.is_err());
             assert!(!joiner.has_root());
             let health: serde_json::Value = client
@@ -866,6 +893,54 @@ mod tests {
                 .as_str()
                 .expect("the giver says why");
             assert!(refusal.contains("measurements differ"), "{refusal}");
+        }
+
+        #[tokio::test]
+        async fn a_replica_given_another_count_is_refused() {
+            let addr = serve_one_of(3, Arc::new(test_tdx_backend(Some(Root::generate())))).await;
+            let client = reqwest::Client::new();
+            for count in [1, 2, 5] {
+                let joiner = test_tdx_backend(None);
+                let peer = format!("http://{addr}");
+                assert!(join_from(&client, &joiner, &policy(), &peer, count)
+                    .await
+                    .is_err());
+            }
+            let health = client.get(format!("http://{addr}/health")).send().await;
+            let health = health.unwrap().text().await.unwrap();
+            assert!(
+                health.contains("3 replicas, the joiner was given a count of 5"),
+                "{health}"
+            );
+            let joiner = test_tdx_backend(None);
+            join_from(&client, &joiner, &policy(), &format!("http://{addr}"), 3)
+                .await
+                .unwrap();
+        }
+
+        /// The quote covers the count, so the network cannot correct a wrong one.
+        #[tokio::test]
+        async fn a_count_the_quote_does_not_cover_is_refused() {
+            let addr = serve_one_of(3, Arc::new(test_tdx_backend(Some(Root::generate())))).await;
+            let client = reqwest::Client::new();
+            let nonce = client.post(format!("http://{addr}/cluster/nonce")).send();
+            let nonce: JoinNonceResponse = nonce.await.unwrap().json().await.unwrap();
+            let joiner_public = MontgomeryPoint::mul_base_clamped([0x33; 32]).0;
+            for (quoted, passes) in [(1, false), (3, true)] {
+                let mut report_data = [0u8; 64];
+                report_data[..32].copy_from_slice(&decode_32("n", &nonce.nonce_b64).unwrap());
+                report_data[32..].copy_from_slice(&join_binding(&joiner_public, quoted));
+                let quote = test_tdx_backend(None).quote(report_data).await.unwrap();
+                let request = JoinRequest {
+                    nonce_b64: nonce.nonce_b64.clone(),
+                    joiner_public_b64: BASE64.encode(joiner_public),
+                    replicas: 3,
+                    quote_b64: BASE64.encode(&quote.quote_bytes),
+                };
+                let join = client.post(format!("http://{addr}/cluster/join"));
+                let join = join.json(&request).send().await.unwrap();
+                assert_eq!(join.status().is_success(), passes, "quoted {quoted}");
+            }
         }
 
         /// `/attest` is unauthenticated and signs with this replica's own
@@ -893,7 +968,7 @@ mod tests {
                 "/attest",
                 serde_json::json!({
                     "nonceB64": nonce.nonce_b64,
-                    "bindingB64": BASE64.encode(join_binding(&joiner_public)),
+                    "bindingB64": BASE64.encode(join_binding(&joiner_public, 1)),
                 }),
             )
             .await
@@ -908,6 +983,7 @@ mod tests {
                 serde_json::to_value(JoinRequest {
                     nonce_b64: nonce.nonce_b64,
                     joiner_public_b64: BASE64.encode(joiner_public),
+                    replicas: 1,
                     quote_b64,
                 })
                 .unwrap(),
@@ -923,7 +999,7 @@ mod tests {
             let joiner = test_tdx_backend(None);
             let client = reqwest::Client::new();
             assert!(
-                join_from(&client, &joiner, &policy(), &format!("http://{addr}"))
+                join_from(&client, &joiner, &policy(), &format!("http://{addr}"), 1)
                     .await
                     .is_err()
             );

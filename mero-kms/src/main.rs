@@ -102,7 +102,8 @@ async fn main() -> eyre::Result<()> {
         // The root first, then the counters: a joiner holds no counter until
         // it has merged a majority's, and answers counter requests with 503.
         drop(tokio::spawn(async move {
-            cluster::join_until_ready(Arc::clone(&backend), policy, peers, retry).await;
+            let replicas = counters.replicas();
+            cluster::join_until_ready(Arc::clone(&backend), policy, peers, replicas, retry).await;
             counters::sync_until_ready(counters, backend, retry).await;
         }));
     }

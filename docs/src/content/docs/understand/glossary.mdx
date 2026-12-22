@@ -99,7 +99,7 @@ status. The attestation verifier uses it as an independent oracle.
 **Join** — how a KMS replica other than the bootstrap one obtains the cluster
 root: `POST /cluster/nonce`, then `POST /cluster/join` with its quote and a
 one-time X25519 key. The giver releases the root, sealed to that key, only if the
-quote carries **exactly its own** MRTD and RTMR0–3 ("same as me"), is not a debug
+quote carries **exactly its own** MRTD and RTMR0–3 ("same as me") and replica count, is not a debug
 TD, and has an allowed TCB status; the joiner checks the giver's quote the same
 way before accepting. Peer addresses come from `kms-peers` metadata and are
 untrusted.

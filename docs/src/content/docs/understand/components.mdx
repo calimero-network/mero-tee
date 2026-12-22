@@ -31,7 +31,7 @@ Registered in `mero-kms/src/handlers/mod.rs`:
 | `POST /get-key` | `{ challengeId, quoteB64, peerId, peerPublicKeyB64, signatureB64, sealToB64 }` | `{ sealedKeyB64, sealNonceB64 }` |
 | `POST /attest` | `{ nonceB64, bindingB64?, transportKey?, eventLog? }` | `{ quoteB64, reportDataHex, transportPublicKeyB64?, eventLogB64? }` |
 | `POST /cluster/nonce` | — | a nonce for a joining replica |
-| `POST /cluster/join` | the joiner's quote and one-time public key | the root sealed to that key, plus the giver's own quote |
+| `POST /cluster/join` | the joiner's quote, one-time public key and replica count | the root sealed to that key, plus the giver's own quote |
 
 :::note
 `/health` is a liveness probe — it returns 200 whether or not the replica holds
