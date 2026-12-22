@@ -430,7 +430,8 @@ jobs:
 
       # The KMS firmware pairs of earlier signed releases, baked into this image
       # as PEER_ALLOWED_FIRMWARE so a replica on that firmware can still join.
-      # release-metadata publishes this release's own pair and every one baked here.
+      # release-metadata publishes this release's own pair and every one baked here,
+      # so 3 are carried: one below the script's total of 4.
       - name: Carry the KMS firmware pairs of earlier releases
         env:
           GH_TOKEN: ${{ github.token }}
@@ -443,7 +444,7 @@ jobs:
             --asset "kms-attestation-policy.${PROFILE}.json" --workflow release-kms.yaml \
             --role kms --profile "${PROFILE}" \
             --pairs '.policy.kms_allowed_firmware' \
-            --legacy-mrtd '.policy.kms_allowed_mrtd[0]' --legacy-rtmr0 '.policy.kms_allowed_rtmr0[0]' \
+            --legacy-mrtd '.policy.kms_allowed_mrtd' --legacy-rtmr0 '.policy.kms_allowed_rtmr0' \
             > probe/peer-allowed-firmware.json
           echo "KMS_PEER_FIRMWARE_FILE=${PWD}/probe/peer-allowed-firmware.json" >> "${GITHUB_ENV}"
 

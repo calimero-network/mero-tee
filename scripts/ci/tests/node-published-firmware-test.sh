@@ -2,8 +2,8 @@
 # The node release lists, per profile, this release's firmware pair and the
 # pairs carried from earlier signed releases, with the legacy MRTD and RTMR0
 # lists derived from them. Runs the real assemble-published-mrtd-payload.sh on
-# fixtures, with fake `gh`, `cosign` and `syft`; the one earlier release has only
-# the legacy single MRTD and RTMR0.
+# fixtures, with fake `gh`, `cosign` and `syft`; earlier releases have only the
+# legacy single MRTD and RTMR0.
 #
 # Usage: scripts/ci/tests/node-published-firmware-test.sh
 set -euo pipefail
@@ -16,12 +16,12 @@ FAKE="${TMP}/fake"
 STUBS="${TMP}/stubs"
 PROFILES=(debug debug-read-only locked-read-only)
 failures=0
-mkdir -p "${FAKE}/mero-tee-v9.9.8" "${STUBS}"
+mkdir -p "${FAKE}" "${STUBS}"
 
 cat > "${STUBS}/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$1 $2" in
-  "release list") echo '[{"tagName": "mero-tee-v9.9.9", "isDraft": false}, {"tagName": "mero-tee-v9.9.8", "isDraft": false}]' ;;
+  "release list") { echo mero-tee-v9.9.9; ls -r "${FAKE}"; } | jq -R '{tagName: ., isDraft: false}' | jq -s . ;;
   "release view") ls "${FAKE}/$3" | jq -R . | jq -s '{assets: map({name: .})}' ;;
   "release download")
     tag="$3"; shift 3; dir=""; names=()
@@ -48,10 +48,14 @@ report() {
 }
 hex() { python3 -c 'import sys; print(("%02x" % int(sys.argv[1])) * 48)' "$1"; }
 
-# Earlier release 9.9.8: MRTD 1 and RTMR0 2 per profile, legacy lists only.
-jq -n --arg m "$(hex 1)" --arg r "$(hex 2)" '{tag: "9.9.8", role: "node", profiles: (["debug", "debug-read-only", "locked-read-only"] | map({(.): {allowed_mrtd: [$m], allowed_rtmr0: [$r]}}) | add)}' \
-  > "${FAKE}/mero-tee-v9.9.8/published-mrtds.json"
-echo bundle > "${FAKE}/mero-tee-v9.9.8/published-mrtds.json.bundle.json"
+# earlier <version> <mrtd n> <rtmr0 n>: a release with legacy lists only.
+earlier() {
+  mkdir -p "${FAKE}/mero-tee-v$1"
+  jq -n --arg t "$1" --arg m "$(hex "$2")" --arg r "$(hex "$3")" '{tag: $t, role: "node", profiles: (["debug", "debug-read-only", "locked-read-only"] | map({(.): {allowed_mrtd: [$m], allowed_rtmr0: [$r]}}) | add)}' \
+    > "${FAKE}/mero-tee-v$1/published-mrtds.json"
+  echo bundle > "${FAKE}/mero-tee-v$1/published-mrtds.json.bundle.json"
+}
+earlier 9.9.8 1 2
 
 # fixtures <dir> <mrtd n> <rtmr0 n>: the probe artifacts of release 9.9.9.
 fixtures() {
@@ -96,6 +100,13 @@ report 1 "$(jq '.profiles["debug"].allowed_firmware | length' "${TMP}/the_previo
 COSIGN_FAIL=1 assemble "an earlier release that does not verify" refused 3 4
 
 assemble "a probe pair that is not hex" refused 3 4 "jq '.policy.allowed_rtmr0 = [\"abc\"]' artifacts/measurement-policy-candidates-debug.json > c.json && mv c.json artifacts/measurement-policy-candidates-debug.json"
+
+assemble "a probe with no RTMR0" refused 3 4 "jq 'del(.policy.allowed_rtmr0)' artifacts/measurement-policy-candidates-debug.json > c.json && mv c.json artifacts/measurement-policy-candidates-debug.json"
+
+earlier 9.9.7 5 6; earlier 9.9.6 7 8; earlier 9.9.5 9 10
+assemble "four earlier firmwares" accepted 3 4
+report "$(hex 3) $(hex 1) $(hex 5) $(hex 7)" \
+  "$(jq -r '.profiles.debug.allowed_firmware | map(.mrtd) | join(" ")' "${TMP}/four_earlier_firmwares/artifacts/published-mrtds.json")" "a node list ends with four: fresh and three carried"
 
 # The post-release check of a booted node against the published policy. Releases
 # published before pairs have one MRTD and one RTMR0.

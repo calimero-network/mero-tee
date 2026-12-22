@@ -41,7 +41,7 @@ while [[ $# -gt 0 ]]; do
   [[ "$1" == --bundle ]] && bundle="$2"
   shift
 done
-[[ "$(cat "${bundle}")" != invalid ]]
+[[ "$(cat "${bundle}")" != invalid ]] || { echo "cosign: signature mismatch" >&2; exit 1; }
 STUB
 chmod +x "${STUBS}/gh" "${STUBS}/cosign"
 export FAKE PATH="${STUBS}:${PATH}" GITHUB_REPOSITORY=calimero-network/mero-tee
@@ -65,9 +65,9 @@ asset_legacy() {
     '{tag: $t, role: "node", profiles: {"locked-read-only": {allowed_mrtd: [$m], allowed_rtmr0: [$r]}}}' > "${FAKE}/$1/published-mrtds.json"
   echo valid > "${FAKE}/$1/published-mrtds.json.bundle.json"
 }
-# releases <tag>...: newest first; a tag ending in :draft is a draft.
+# releases <tag>...: newest first; a tag ending in :draft is a draft, :pre a pre-release.
 releases() {
-  for t in "$@"; do jq -n --arg t "${t%:draft}" --argjson d "$([[ "${t}" == *:draft ]] && echo true || echo false)" '{tagName: $t, isDraft: $d}'; done | jq -s . > "${FAKE}/releases.json"
+  for t in "$@"; do jq -n --arg t "${t}" '($t | split(":")) as $p | {tagName: $p[0], isDraft: ($p[1] == "draft"), isPrerelease: ($p[1] == "pre")}'; done | jq -s . > "${FAKE}/releases.json"
 }
 reset() { rm -rf "${FAKE}"; mkdir -p "${FAKE}"; }
 
@@ -78,8 +78,8 @@ collect() {
   bash "${COLLECT}" --fresh "${TMP}/fresh.json" --tag-prefix mero-tee-v --asset published-mrtds.json \
     --workflow release-node-image-gcp.yaml --role node \
     --pairs '.profiles["locked-read-only"].allowed_firmware' \
-    --legacy-mrtd '.profiles["locked-read-only"].allowed_mrtd[0]' \
-    --legacy-rtmr0 '.profiles["locked-read-only"].allowed_rtmr0[0]' "${EXTRA[@]}" 2> "${TMP}/stderr"
+    --legacy-mrtd '.profiles["locked-read-only"].allowed_mrtd' \
+    --legacy-rtmr0 '.profiles["locked-read-only"].allowed_rtmr0' "${EXTRA[@]}" 2> "${TMP}/stderr"
 }
 EXTRA=()
 
@@ -101,24 +101,24 @@ expect_fail() {
   report refused "${got}" "${name}"
 }
 
-# Newest first, deduplicated, capped at three, and older releases are not read once full.
+# Newest first, deduplicated, capped at four, and older releases are not read once full.
 reset
-asset_pairs mero-tee-v2.3.3 2; asset_pairs mero-tee-v2.3.2 2 3; asset_pairs mero-tee-v2.3.1 4
-releases mero-tee-v2.3.3 mero-tee-v2.3.2 mero-tee-v2.3.1
-expect_pairs "fresh first, then newest releases, duplicates dropped, at most three" 1 1 2 3
+asset_pairs mero-tee-v2.3.4 2; asset_pairs mero-tee-v2.3.3 2 3; asset_pairs mero-tee-v2.3.2 4; asset_pairs mero-tee-v2.3.1 5
+releases mero-tee-v2.3.4 mero-tee-v2.3.3 mero-tee-v2.3.2 mero-tee-v2.3.1
+expect_pairs "fresh first, then newest releases, duplicates dropped, at most four" 1 1 2 3 4
 report absent "$(grep -c "mero-tee-v2.3.1" "${FAKE}/downloads.log" | sed 's/^0$/absent/')" "a release past the cap is not downloaded"
 
 # A fresh pair that an earlier release already lists is not counted twice.
 reset
 asset_pairs mero-tee-v2.3.2 1 2; asset_pairs mero-tee-v2.3.1 3 4
 releases mero-tee-v2.3.2 mero-tee-v2.3.1
-expect_pairs "a fresh pair seen before counts once" 1 1 2 3
+expect_pairs "a fresh pair seen before counts once" 1 1 2 3 4
 
 # One release holding more than the room left is truncated, newest pairs first.
 reset
-asset_pairs mero-tee-v2.3.1 2 3 4
+asset_pairs mero-tee-v2.3.1 2 3 4 5
 releases mero-tee-v2.3.1
-expect_pairs "a release with more pairs than room is cut at three" 1 1 2 3
+expect_pairs "a release with more pairs than room is cut at four" 1 1 2 3 4
 
 # No fresh pair: the carried ones alone.
 reset
@@ -150,6 +150,20 @@ EXTRA=(--exclude-tag mero-tee-v2.3.9)
 expect_pairs "drafts, other prefixes, releases without the asset and the excluded tag are skipped" 1 1 22 23
 EXTRA=()
 
+# The KMS release asks for 3 and adds its fresh pair later.
+reset
+asset_pairs mero-tee-v2.3.1 2 3 4 5
+releases mero-tee-v2.3.1
+EXTRA=(--max 3)
+expect_pairs "--max 3 with no fresh pair carries three" "" 2 3 4
+EXTRA=()
+
+# A pre-release can be the only one listing live firmware; a draft was never published.
+reset
+asset_pairs mero-tee-v2.3.2 2; asset_pairs mero-tee-v2.3.1 3
+releases mero-tee-v2.3.2:draft mero-tee-v2.3.1:pre
+expect_pairs "a pre-release's pair is carried and a draft's is not" 1 1 3
+
 # --max.
 reset
 asset_pairs mero-tee-v2.3.1 2 3
@@ -167,7 +181,7 @@ releases "${tags[@]}"
 expect_pairs "the walk stops after 20 releases" 1 1
 
 # The signing identity is the pinned workflow on master.
-report present "$(grep -c -- '--certificate-identity-regexp ^https://github.com/calimero-network/mero-tee/.github/workflows/release-node-image-gcp.yaml@refs/heads/master$ --certificate-oidc-issuer https://token.actions.githubusercontent.com' "${FAKE}/cosign.log" | sed 's/^[1-9][0-9]*$/present/')" "cosign is given the pinned workflow identity"
+report present "$(grep -c -- '--certificate-identity-regexp ^https://github\\.com/calimero-network/mero-tee/\\.github/workflows/release-node-image-gcp\\.yaml@refs/heads/master$ --certificate-oidc-issuer https://token.actions.githubusercontent.com' "${FAKE}/cosign.log" | sed 's/^[1-9][0-9]*$/present/')" "cosign is given the pinned workflow identity"
 
 # Fail closed.
 reset
@@ -176,6 +190,7 @@ echo invalid > "${FAKE}/mero-tee-v2.3.2/published-mrtds.json.bundle.json"
 releases mero-tee-v2.3.2 mero-tee-v2.3.1
 expect_fail "a release whose bundle fails verification stops the run" 1
 report present "$(grep -c "mero-tee-v2.3.2" "${TMP}/stderr" | sed 's/^[1-9][0-9]*$/present/')" "the failure names the release"
+report present "$(grep -c "cosign: signature mismatch" "${TMP}/stderr" | sed 's/^[1-9][0-9]*$/present/')" "the failure shows cosign's error"
 
 # A signed asset from another release, or another role or profile, is not this release's.
 reset
@@ -261,6 +276,15 @@ for bad in '[{"mrtd": "abc", "rtmr0": "abc"}]' '{}' "$(pairs 1 1 | jq -c .)"; do
   fi
 done
 
+# Several legacy values do not say which MRTD goes with which RTMR0.
+for edit in '.allowed_mrtd += .allowed_mrtd' '.allowed_rtmr0 += .allowed_rtmr0' '.allowed_mrtd = []' 'del(.allowed_rtmr0)'; do
+  reset
+  asset_legacy mero-tee-v2.3.1 2
+  jq '.profiles["locked-read-only"] |= ('"${edit}"')' "${FAKE}/mero-tee-v2.3.1/published-mrtds.json" > "${TMP}/x" && mv -f "${TMP}/x" "${FAKE}/mero-tee-v2.3.1/published-mrtds.json"
+  releases mero-tee-v2.3.1
+  expect_fail "an older release without exactly one value per list: ${edit}" 1
+done
+
 # Only an asset without the key predates pairs; a null list is malformed.
 reset
 asset_legacy mero-tee-v2.3.1 2
@@ -278,7 +302,7 @@ reset
 asset_pairs mero-tee-v2.3.2 2 3; asset_pairs mero-tee-v2.3.1 4 5
 releases mero-tee-v2.3.2 mero-tee-v2.3.1
 pairs 2 | jq '.[0].mrtd |= ascii_upcase' >| "${DENY}"
-expect_pairs "a retired carried pair is dropped, and does not use up a place" 1 1 3 4
+expect_pairs "a retired carried pair is dropped, and does not use up a place" 1 1 3 4 5
 pairs 1 >| "${DENY}"
 expect_fail "a retired fresh pair stops the run" 1
 report present "$(grep -c "retired" "${TMP}/stderr" | sed 's/^[1-9][0-9]*$/present/')" "the failure says the pair is retired"

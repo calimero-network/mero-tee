@@ -178,8 +178,8 @@ collect_profile_pairs() {
     --tag-prefix mero-tee-v --exclude-tag "mero-tee-v${release_tag}" \
     --asset published-mrtds.json --workflow release-node-image-gcp.yaml --role node \
     --pairs ".profiles[\"${profile}\"].allowed_firmware" \
-    --legacy-mrtd ".profiles[\"${profile}\"].allowed_mrtd[0]" \
-    --legacy-rtmr0 ".profiles[\"${profile}\"].allowed_rtmr0[0]" \
+    --legacy-mrtd ".profiles[\"${profile}\"].allowed_mrtd" \
+    --legacy-rtmr0 ".profiles[\"${profile}\"].allowed_rtmr0" \
     > "artifacts/firmware-pairs-${profile}.json"
 }
 collect_profile_pairs debug

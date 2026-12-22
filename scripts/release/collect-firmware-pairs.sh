@@ -17,8 +17,8 @@ set -euo pipefail
 #   --asset        the signed asset to read; <asset>.bundle.json must sit beside it
 #   --workflow     the workflow that signs the asset (the pinned signing identity)
 #   --pairs        jq path of the pair list in the asset
-#   --legacy-*     jq paths of the single MRTD and RTMR0 an older release of the
-#                  asset carries in place of the pair list
+#   --legacy-*     jq paths of the MRTD and RTMR0 lists, of one value each, an older
+#                  release of the asset carries in place of the pair list
 #   --exclude-tag  a release to skip, normally the one being built
 #   --role, --profile
 #                  what the asset must say it is: its `.tag` must be the release's
@@ -36,7 +36,7 @@ set -euo pipefail
 # carrying a pair nobody signed would let one forged release widen what the
 # KMS and merod admit.
 
-MAX_PAIRS=3 # distinct pairs, fresh included
+MAX_PAIRS=4 # distinct pairs, fresh included
 MAX_RELEASES=20 # releases of the prefix examined
 OIDC_ISSUER="https://token.actions.githubusercontent.com"
 repo="${GITHUB_REPOSITORY:-calimero-network/mero-tee}"
@@ -100,7 +100,9 @@ merge() {
 asset_pairs() {
   local file="$1" legacy="null"
   if [[ -n "${legacy_mrtd}" ]]; then
-    legacy="[{mrtd: (${legacy_mrtd}), rtmr0: (${legacy_rtmr0})}]"
+    # Several values do not say which MRTD goes with which RTMR0.
+    legacy="(if ((${legacy_mrtd}) | length) == 1 and ((${legacy_rtmr0}) | length) == 1
+      then [{mrtd: (${legacy_mrtd})[0], rtmr0: (${legacy_rtmr0})[0]}] else null end)"
   fi
   # shellcheck disable=SC2016 # jq program, not shell
   jqp -ce --slurpfile retired "${retired_file}" 'include "firmware-pairs";
@@ -110,7 +112,7 @@ asset_pairs() {
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
-identity="^https://github.com/${repo}/.github/workflows/${workflow}@refs/heads/master$"
+identity="^https://github\.com/${repo//./\\.}/\.github/workflows/${workflow//./\\.}@refs/heads/master$"
 
 releases="$(gh release list --repo "${repo}" --limit 100 --json tagName,isDraft)"
 examined=0
@@ -128,9 +130,10 @@ while read -r tag; do
   dir="${work}/${tag}"
   mkdir -p "${dir}"
   gh release download "${tag}" --repo "${repo}" --dir "${dir}" --pattern "${asset}" --pattern "${asset}.bundle.json"
-  if ! cosign verify-blob --bundle "${dir}/${asset}.bundle.json" \
+  if ! cosign_output="$(cosign verify-blob --bundle "${dir}/${asset}.bundle.json" \
     --certificate-identity-regexp "${identity}" \
-    --certificate-oidc-issuer "${OIDC_ISSUER}" "${dir}/${asset}" >/dev/null 2>&1; then
+    --certificate-oidc-issuer "${OIDC_ISSUER}" "${dir}/${asset}" 2>&1)"; then
+    echo "${cosign_output}" >&2
     echo "::error::${tag}: ${asset} does not verify against ${workflow} on master; refusing to carry its pairs" >&2
     exit 1
   fi
@@ -145,6 +148,7 @@ while read -r tag; do
   fi
   acc="$(merge "${acc}" "${found}")"
   echo "${tag}: $(jq length <<< "${found}") pair(s), $(jq length <<< "${acc}") carried so far" >&2
+# Pre-releases count: every release starts as one, and the newest firmware may be listed only there.
 done < <(jq -r '.[] | select(.isDraft | not) | .tagName' <<< "${releases}")
 
 echo "${acc}"

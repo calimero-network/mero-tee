@@ -331,6 +331,7 @@ Where they are published:
 - `published-mrtds.json`, per profile: `allowed_firmware`.
 - `kms-attestation-policy[.<profile>].json`, under `.policy`: `node_allowed_firmware` and `kms_allowed_firmware`.
 - The legacy `*_allowed_mrtd` and `*_allowed_rtmr0` lists stay, set to the unique values of the pairs in pair order, so readers deployed before pairs keep working.
+  Those readers check MRTD and RTMR0 separately, so they admit any mix of a listed MRTD and a listed RTMR0, including one that is no listed pair.
 - Each list holds 1 to 32 distinct pairs of 96 hex characters.
   Every release script that reads one checks this (`scripts/release/firmware-pairs.jq`).
 
@@ -339,10 +340,14 @@ How a release gets its list:
 - The release's own probe measures the **fresh** pair, which comes first.
 - `scripts/release/collect-firmware-pairs.sh` then walks the earlier releases of the same asset, newest first.
   It downloads each asset and verifies its cosign bundle against the same pinned identity merod uses (`release-node-image-gcp.yaml` or `release-kms.yaml` on `master`).
-- A release from before pairs contributes its single `allowed_mrtd[0]` and `allowed_rtmr0[0]` (or the `kms_`/`node_` equivalents) as one pair.
+- A release from before pairs contributes its `allowed_mrtd` and `allowed_rtmr0` (or the `kms_`/`node_` equivalents) as one pair.
+  Each of those lists must hold exactly one value.
 - Pairs are added in order and duplicates dropped.
-  The walk stops at **3 distinct pairs** (the node release counts its fresh one, the KMS release carries three earlier ones), or after 20 releases.
-  A pair stays listed for as long as releases keep carrying it: it leaves only when three newer ones displace it, or when it is [retired](/operate/runbooks/#retire-a-firmware-pair).
+  A node or KMS list holds **4 distinct pairs** at most: the fresh one and 3 earlier ones.
+  The walk stops once it has them, or after 20 releases.
+  A pair stays listed for as long as releases keep carrying it: it leaves only when four newer ones displace it, or when it is [retired](/operate/runbooks/#retire-a-firmware-pair).
+- Pre-releases are walked too and drafts are not: every release starts as a pre-release, and firmware that is live may be listed only by one.
+  Add a pair from a bad candidate to `scripts/release/retired-firmware-pairs.json` to drop it.
 - Pairs in `scripts/release/retired-firmware-pairs.json` are never carried or baked, and a release whose probe measures one fails.
 - The node release does this in `assemble-published-mrtd-payload.sh`, per profile.
 - The KMS release takes `node_allowed_firmware` from the node release's `allowed_firmware` for the profile.
@@ -350,8 +355,9 @@ How a release gets its list:
 - The KMS image is built before its fresh pair is measured, so it bakes only the carried pairs as `PEER_ALLOWED_FIRMWARE`.
   A joining replica must have the same five measurements as the bootstrap, or the same RTMR1–3 and a pair in that list.
   Up to three pairs carry over, and the published list is the fresh pair followed by all of them, so it holds every baked pair and can have four.
+  Both sides of a join check each other, so two replicas on different firmware join only if each one's image lists the other's pair.
 - A firmware first seen by a release is published in that release's policy but is not in that image's `PEER_ALLOWED_FIRMWARE`.
-  KMS replicas on it cannot join replicas on older firmware, in either direction, until a second release is cut.
+  On that release, KMS replicas on it can never join replicas on older firmware, in either direction; only the images of the next release can list it.
 - Firmware that no release has measured is refused until a release measures it.
 
 The carry fails closed.
@@ -365,8 +371,8 @@ echo '[]' > /tmp/no-pairs.json
 scripts/release/collect-firmware-pairs.sh --fresh /tmp/no-pairs.json \
   --tag-prefix mero-tee-v --asset published-mrtds.json --workflow release-node-image-gcp.yaml \
   --pairs '.profiles["locked-read-only"].allowed_firmware' \
-  --legacy-mrtd '.profiles["locked-read-only"].allowed_mrtd[0]' \
-  --legacy-rtmr0 '.profiles["locked-read-only"].allowed_rtmr0[0]'
+  --legacy-mrtd '.profiles["locked-read-only"].allowed_mrtd' \
+  --legacy-rtmr0 '.profiles["locked-read-only"].allowed_rtmr0'
 ```
 
 ## Candidates and promotion

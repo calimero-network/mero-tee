@@ -85,6 +85,8 @@ report "$(hex 13)/$(hex 97)/$(hex 98)" "$(mrtds_of three_carried_pairs_led_by_th
 assemble "no carried pairs" accepted "${UP}" "${UP}" "echo '[]' > probe-artifacts/kms-probe-${VERSION}-debug/peer-allowed-firmware.json"
 report 1 "$(jq '.policy.kms_allowed_firmware | length' "${TMP}/no_carried_pairs/release-assets/kms-attestation-policy.debug.json")" "no carried pairs leaves the fresh pair"
 assemble "a missing carried-pairs file" refused "${UP}" "${UP}" "rm probe-artifacts/kms-probe-${VERSION}-debug/peer-allowed-firmware.json"
+assemble "a probe with no fresh RTMR0" refused "${UP}" "${UP}" \
+  "jq 'del(.policy.allowed_rtmr0)' probe-artifacts/kms-probe-${VERSION}-debug/kms-measurements.json > m.json && mv m.json probe-artifacts/kms-probe-${VERSION}-debug/kms-measurements.json"
 assemble "a malformed carried pair" refused "${UP}" "${UP}" "echo '[{\"mrtd\": \"abc\", \"rtmr0\": \"abc\"}]' > probe-artifacts/kms-probe-${VERSION}-debug/peer-allowed-firmware.json"
 # A node release from before pairs has one MRTD and one RTMR0, as extract-node-allowlist.sh reads it.
 node_edit() { printf "jq '%s' node-policy/published-mrtds.json > n.json && mv n.json node-policy/published-mrtds.json" "$1"; }

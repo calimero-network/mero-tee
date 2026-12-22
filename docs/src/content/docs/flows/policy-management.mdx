@@ -60,8 +60,7 @@ image is built, so it is covered by the KMS's own measurements.
   bakes in.
 - `*_allowed_firmware` lists the `(mrtd, rtmr0)` pairs a quote may have.
   A quote is admitted only when its MRTD and RTMR0 are one listed pair, never an MRTD from one pair and an RTMR0 from another.
-  A node release lists up to 3: its own measured pair and pairs carried from earlier releases (see [Firmware pairs](/operate/release-pipeline/#firmware-pairs)).
-  A KMS list holds its fresh pair and the three it carried, so it can have 4.
+  A node or KMS list holds up to 4: the release's own measured pair and up to 3 carried from earlier releases (see [Firmware pairs](/operate/release-pipeline/#firmware-pairs)).
   Pairs do not age out by themselves (see [Retire a firmware pair](/operate/runbooks/#retire-a-firmware-pair)).
 - The legacy `*_allowed_mrtd` and `*_allowed_rtmr0` lists hold the unique values of the pairs in pair order.
   Readers that know pairs ignore them when the pair list is present.
