@@ -11,6 +11,9 @@ The host can write to the backup disk and choose BACKUP_UPLOAD_URL, and mdma
 may lie: nothing but regular files under BACKUP_DIR, which merod has sealed,
 ever leaves. Error codes and counts are logged, never a file's name or a link.
 
+merod must remove files it no longer needs: with over MAX_FILES in the
+directory nothing is uploaded, and an error says so from MANY_FILES on.
+
 Environment: BACKUP_DIR, BACKUP_UPLOAD_URL, STATE_FILE, NODE_KEY_FILE.
 """
 
@@ -33,15 +36,32 @@ SETTLE_SECONDS = 5  # merod writes some files in place: one still changing is le
 REFRESH_SECONDS = 7 * 86400
 BATCH_BYTES = 256 * 2**20
 CHUNK = 2**20
+# Each file is read twice, once for its checksum, so it leaves at half this rate.
+# That is still more than a day's limit in mdma, and leaves merod most of the disk.
+BYTES_PER_SECOND = 64 * 2**20
+REPORT_SECONDS = 300  # a report this often also while one large file is on its way
+LOST_SECONDS = 3600  # how long a file lost before its upload stays an error: mdma's alert needs 30 minutes
+MANY_FILES = 100_000
+MAX_FILES = 250_000
 HTTP_TIMEOUT_SECONDS = 60
 MAX_ANSWER_BYTES = 65536
 BUCKET_HOST = "storage.googleapis.com"
-SIGNED_PREFIX = b"calimero.node-backup.v1\n"
+# 64 fixed bytes first, as in TLS 1.3, so no TLS handshake can pass as a request.
+SIGNED_PREFIX = b" " * 64 + b"calimero.node-backup.v1\n"
+SNAPSHOT, MANIFEST = ".snap", ".manifest"
 OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
 
 class Failed(Exception):
     """A pass that cannot go on; the argument is the code reported to mdma."""
+
+
+class Refused(Failed):
+    """mdma answered with an error `status`."""
+
+    def __init__(self, status):
+        super().__init__("over-limit" if status == 429 else "mdma-refused")
+        self.status = status
 
 
 class FileChanged(Exception):
@@ -52,43 +72,61 @@ def log(message):
     print(message, file=sys.stderr, flush=True)
 
 
-def scan(root, now):
-    """{relative path: [size, mtime_ns]} of the finished files under `root`, following no link."""
-    found = {}
-
-    def unreadable(error):
-        if not isinstance(error, FileNotFoundError):
-            raise Failed("backup-dir-unreadable") from error
-
-    if not os.path.isdir(root):
-        raise Failed("backup-dir-unreadable")
-    for _, folders, names, fd in os.fwalk(root, onerror=unreadable, follow_symlinks=False):
-        folder = os.path.relpath(_, root)
-        folders[:] = [f for f in folders if not f.startswith(".") and f != "lost+found"]
-        for name in names:
-            if name.startswith(".") or name.endswith(".tmp"):
-                continue
-            try:
-                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            except FileNotFoundError:
-                continue
-            if stat.S_ISREG(info.st_mode) and not 0 <= now - info.st_mtime < SETTLE_SECONDS:
-                found[os.path.normpath(os.path.join(folder, name))] = [info.st_size, info.st_mtime_ns]
-    return found
+def open_folder(root, folder):
+    """Open `folder` under `root` one component at a time, so no link the host planted is followed."""
+    fd = os.open(root, OPEN_FLAGS | os.O_DIRECTORY)
+    for name in folder.split("/") if folder else ():
+        try:
+            inner = os.open(name, OPEN_FLAGS | os.O_DIRECTORY, dir_fd=fd)
+        finally:
+            os.close(fd)
+        fd = inner
+    return fd
 
 
 def open_under(root, path):
-    """Open `path` under `root` one component at a time, so no link the host planted is followed."""
-    fd = os.open(root, OPEN_FLAGS | os.O_DIRECTORY)
+    folder, _, name = path.rpartition("/")
+    fd = open_folder(root, folder)
     try:
-        *folders, name = path.split("/")
-        for folder in folders:
-            inner = os.open(folder, OPEN_FLAGS | os.O_DIRECTORY, dir_fd=fd)
-            os.close(fd)
-            fd = inner
         return os.fdopen(os.open(name, OPEN_FLAGS, dir_fd=fd), "rb", buffering=0)
     finally:
         os.close(fd)
+
+
+def scan(root, now):
+    """The finished files under `root` as {relative path: [size, mtime_ns]}, and the paths that cannot be read."""
+    found, unreadable, folders = {}, set(), [""]
+    while folders:
+        folder = folders.pop()
+        try:
+            fd = open_folder(root, folder)
+            try:
+                names = os.listdir(fd)
+                for name in names:
+                    if name.startswith(".") or name.endswith(".tmp") or name == "lost+found":
+                        continue
+                    path = f"{folder}/{name}" if folder else name
+                    try:
+                        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    except OSError:
+                        unreadable.add(path)
+                        continue
+                    if stat.S_ISDIR(info.st_mode):
+                        folders.append(path)
+                    elif stat.S_ISREG(info.st_mode) and not 0 <= now - info.st_mtime < SETTLE_SECONDS:
+                        found[path] = [info.st_size, info.st_mtime_ns]
+                    if len(found) > MAX_FILES:
+                        raise Failed("too-many-files")
+            finally:
+                os.close(fd)
+        except OSError as error:
+            if not folder:
+                raise Failed("backup-dir-unreadable") from error
+            if not isinstance(error, FileNotFoundError):
+                unreadable.add(folder)
+    return found, unreadable
 
 
 def tar_stream(root, batch):
@@ -137,6 +175,8 @@ def request(method, url, headers, body, unreachable):
         return answer.status, answer.headers, answer.read(MAX_ANSWER_BYTES)
     except (OSError, http.client.HTTPException) as error:
         raise Failed(unreachable) from error
+    except UnicodeError as error:
+        raise Failed("bad-url") from error
     finally:
         connection.close()
 
@@ -153,7 +193,7 @@ class Mdma:
         return subprocess.run(["openssl", *args], input=stdin, stdout=subprocess.PIPE, check=True).stdout
 
     def _post(self, action, path, fields):
-        body = json.dumps({"action": action, "audience": self.url, "issuedAt": int(time.time()), **fields}).encode()
+        body = json.dumps({"action": action, "audience": self.url, "issuedAt": time.time_ns() // 10**6, **fields}).encode()
         signature = self._openssl("dgst", "-sha256", "-sign", self.key_file, stdin=SIGNED_PREFIX + body)
         headers = {
             "Content-Type": "application/json",
@@ -165,10 +205,10 @@ class Mdma:
         )
         if status != 200:
             log(f"mdma answered {status} to {action}")
-            raise Failed("mdma-refused")
+            raise Refused(status)
         try:
             return json.loads(answer)
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:
             raise Failed("mdma-refused") from error
 
     def upload_link(self, sha256, md5, size):
@@ -176,16 +216,24 @@ class Mdma:
         try:
             name, url = answer["object"], answer["url"]
             parts = urlsplit(url)
-        except (KeyError, TypeError, ValueError) as error:
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
             raise Failed("mdma-refused") from error
         if (parts.scheme, parts.netloc) != ("https", BUCKET_HOST):
             raise Failed("bad-url")
         return name, url
 
-    def report(self, pending_since, error=None, uploaded=None):
-        said = {"pendingSince": pending_since, "error": error, "uploaded": uploaded}
+    def report(self, pending_since, error, disk_free_percent, uploaded=None):
+        """Whether `uploaded` is confirmed, and the bucket mdma uses."""
+        said = {
+            "pendingSince": pending_since,
+            "error": error,
+            "diskFreePercent": disk_free_percent,
+            "uploaded": uploaded,
+        }
         answer = self._post("report", "report", said)
-        return isinstance(answer, dict) and answer.get("confirmed") is True
+        if not isinstance(answer, dict) or not isinstance(answer.get("bucket"), str):
+            raise Failed("mdma-refused")
+        return answer.get("confirmed") is True, answer["bucket"]
 
 
 class Uploader:
@@ -194,18 +242,25 @@ class Uploader:
         try:
             with open(state_file, encoding="utf-8") as file:
                 state = json.load(file)
-            self.done, self.inflight = state["done"], state["inflight"]
+            if state["url"] != mdma.url:
+                raise ValueError("another mdma")
+            self.done, self.inflight, self.bucket = state["done"], state["inflight"], state["bucket"]
         except (OSError, ValueError, KeyError, TypeError):
             # Safe to lose: every file still there is uploaded once more.
-            log("no readable upload state; starting from none")
-            self.done, self.inflight = {}, None
-        self.present = {}
+            log("no upload state for this mdma; starting from none")
+            self.done, self.inflight, self.bucket = {}, None, None
+        self.present, self.unreadable, self.skipped = {}, set(), set()
+        self.expected = set()  # not uploaded when last seen: must still be there
+        self.lost_at = None
+        self.error = self.last_error = None
+        self.told, self.told_at = False, time.monotonic()
 
     def save(self):
         temporary = f"{self.state_file}.tmp"
+        state = {"url": self.mdma.url, "bucket": self.bucket, "done": self.done, "inflight": self.inflight}
         try:
             with open(temporary, "w", encoding="utf-8") as file:
-                json.dump({"done": self.done, "inflight": self.inflight}, file, separators=(",", ":"))
+                json.dump(state, file, separators=(",", ":"))
                 file.flush()
                 os.fsync(file.fileno())
             os.replace(temporary, self.state_file)
@@ -217,51 +272,130 @@ class Uploader:
         except OSError as error:
             raise Failed("state-unwritable") from error
 
+    def sent(self, path):
+        """Whether the file as it is now was uploaded, at any time."""
+        return path in self.done and self.done[path][:2] == self.present[path]
+
     def due(self, now):
         """{path: since when it has been waiting}, for every file not uploaded as it is now, or not for a week."""
         waiting = {}
-        for path, (size, mtime_ns) in self.present.items():
-            done = self.done.get(path)
-            if done is None or done[:2] != [size, mtime_ns]:
+        for path, (_, mtime_ns) in self.present.items():
+            if not self.sent(path):
                 waiting[path] = mtime_ns // 10**9
-            elif not 0 <= now - done[2] < REFRESH_SECONDS:
-                waiting[path] = done[2] + REFRESH_SECONDS
+            elif not 0 <= now - self.done[path][2] < REFRESH_SECONDS:
+                waiting[path] = self.done[path][2] + REFRESH_SECONDS
         return waiting
 
     def pending_since(self, now):
         waiting = self.due(now)
         return max(0, min(int(now), *waiting.values())) if waiting else None
 
+    def disk_free_percent(self):
+        """Of the backup disk, by space or by number of files, whichever is less."""
+        try:
+            disk = os.statvfs(self.root)
+        except OSError:
+            return 0
+        shares = ((disk.f_bavail, disk.f_blocks), (disk.f_favail, disk.f_files))
+        return min((100 * free // total for free, total in shares if total), default=0)
+
+    def tell(self, error, uploaded=None):
+        """Report how it stands. Whether mdma confirms `uploaded`."""
+        confirmed, bucket = self.mdma.report(
+            self.pending_since(time.time()), error, self.disk_free_percent(), uploaded
+        )
+        self.told, self.told_at = True, time.monotonic()
+        if bucket != self.bucket:
+            if self.done:
+                log("mdma uses another bucket; uploading everything to it")
+            self.bucket, self.done = bucket, {}
+        return confirmed
+
     def next_batch(self, waiting):
-        """The longest-waiting files that fit in one object; a larger file goes alone."""
+        """The longest-waiting files that fit in one object; a larger file goes alone.
+
+        A snapshot goes only together with its manifest: without one a restore cannot check it."""
         batch, total = {}, 0
         for path in sorted(waiting, key=lambda p: (waiting[p], p)):
-            size = self.present[path][0]
+            together = [path, path + MANIFEST] if path.endswith(SNAPSHOT) else [path]
+            if any(p not in self.present or p in self.skipped for p in together):
+                continue
+            size = sum(self.present[p][0] for p in together if p not in batch)
             if batch and total + size > BATCH_BYTES:
                 break
-            batch[path] = self.present[path]
+            batch |= {p: self.present[p] for p in together}
             total += size
         return batch
 
-    def settle(self, now):
+    def paced(self, chunks):
+        """`chunks` at BYTES_PER_SECOND at most, with a report to mdma now and then."""
+        started, passed = time.monotonic(), 0
+        for chunk in chunks:
+            yield chunk
+            passed += len(chunk)
+            time.sleep(max(0, started + passed / BYTES_PER_SECOND - time.monotonic()))
+            if time.monotonic() - self.told_at > REPORT_SECONDS:
+                self.told_at = time.monotonic()
+                try:
+                    self.tell(self.error or self.last_error)
+                except Failed as failure:
+                    log(f"could not report to mdma: {failure}")
+
+    def settle(self):
         """Whether the object last sent is in the bucket, as mdma sees it; its files are then done."""
         sent, before = self.inflight, self.done
-        self.done = before | {path: [*seen, sent["at"]] for path, seen in sent["files"].items()}
+        files = {path: [*seen, sent["at"]] for path, seen in sent["files"].items()}
+        self.done = before | files  # what the report says is waiting leaves them out
+        bucket = self.bucket
         try:
-            waiting = self.pending_since(now)
-            confirmed = self.mdma.report(waiting, uploaded={k: sent[k] for k in ("object", "md5", "size")})
-        except Failed:
+            confirmed = self.tell(self.error or self.last_error, {k: sent[k] for k in ("object", "md5", "size")})
+        except Failed as failure:
             self.done = before
-            raise
-        if not confirmed:
+            # Not this node's object, or not one at all, to this mdma: it never will be.
+            if getattr(failure, "status", None) not in (403, 422):
+                raise
+            confirmed = False
+        if confirmed:
+            self.done = (before if self.bucket == bucket else {}) | files
+        elif self.bucket == bucket:
             self.done = before
         self.inflight = None
+        if not confirmed and any(self.gone(path) for path in files):
+            self.lost()
         self.save()
         return confirmed
 
+    def gone(self, path):
+        """Whether the file is not there any more, rather than in a folder that cannot be read now."""
+        if path in self.present:
+            return False
+        return not any(path == broken or path.startswith(broken + "/") for broken in self.unreadable)
+
+    def lost(self):
+        log("a file disappeared before it was uploaded")
+        self.lost_at = time.monotonic()
+        self.error = "file-lost"
+
+    def look(self):
+        """Read the backup directory, and note what is wrong with it."""
+        inflight = self.inflight["files"] if self.inflight else {}
+        self.expected |= {path for path in self.present if path not in inflight and not self.sent(path)}
+        self.present = {}
+        self.present, self.unreadable = scan(self.root, time.time())
+        if len(self.present) > MANY_FILES:
+            self.error = "too-many-files"
+        if self.unreadable:
+            self.error = "file-unreadable"
+        missing = {path for path in self.expected if path not in self.present}
+        self.expected = {path for path in missing if not self.gone(path)}
+        if len(self.expected) < len(missing):
+            self.lost()
+        elif self.lost_at is not None and time.monotonic() - self.lost_at < LOST_SECONDS:
+            self.error = "file-lost"
+
     def upload(self, batch, now):
         sha256, md5, size = hashlib.sha256(), hashlib.md5(usedforsecurity=False), 0
-        for chunk in tar_stream(self.root, batch):
+        for chunk in self.paced(tar_stream(self.root, batch)):
             sha256.update(chunk)
             md5.update(chunk)
             size += len(chunk)
@@ -277,7 +411,9 @@ class Uploader:
             "x-goog-content-length-range": f"{size},{size}",
             "x-goog-if-generation-match": "0",
         }
-        status, answer, _ = request("PUT", url, headers, tar_stream(self.root, batch), "bucket-unreachable")
+        status, answer, _ = request(
+            "PUT", url, headers, self.paced(tar_stream(self.root, batch)), "bucket-unreachable"
+        )
         # 412: the object is already there, which mdma confirms or not.
         if status not in (200, 412):
             log(f"the bucket answered {status}")
@@ -286,40 +422,46 @@ class Uploader:
             held = [v.strip() for h in answer.get_all("x-goog-hash", []) for v in h.split(",")]
             if f"md5={checksum}" not in held or answer.get("x-goog-stored-content-length") != str(size):
                 raise Failed("bucket-mismatch")
-        if not self.settle(now):
+        if not self.settle():
             raise Failed("not-confirmed")
         log(f"uploaded {len(batch)} files, {size} bytes")
 
     def run_pass(self):
         """Upload everything due, then tell mdma how it stands, also when nothing was."""
-        error, told = None, False
+        self.error, self.told, self.skipped = None, False, set()
         try:
-            self.present = scan(self.root, time.time())
+            self.look()
             if self.inflight:
-                told = self.settle(time.time())
+                self.settle()
             self.done = {path: seen for path, seen in self.done.items() if path in self.present}
-            while waiting := self.due(now := time.time()):
+            while batch := self.next_batch(self.due(now := time.time())):
                 try:
-                    self.upload(self.next_batch(waiting), now)
-                    told = True
+                    self.upload(batch, now)
                 except FileChanged as changed:
                     # Left for the next pass, so one unreadable file never holds up the rest.
-                    log("a file changed while it was read")
+                    log("a file changed or could not be read")
                     self.inflight = None
                     path = changed.args[0]
-                    del self.present[path]
+                    self.skipped.add(path)
                     if os.path.lexists(os.path.join(self.root, path)):
-                        error = "file-changed"
+                        self.error = "file-changed"
         except Failed as failure:
-            error = str(failure)
-            log(f"backup upload failed: {error}")
-        if told and not error:
-            return None
-        try:
-            self.mdma.report(self.pending_since(time.time()), error=error)
-        except Failed as failure:
-            log(f"could not report to mdma: {failure}")
-        return error
+            self.error = str(failure)
+        except Exception as failure:  # noqa: BLE001 - the text may hold a file's name
+            self.error = "internal"
+            log(f"unexpected {type(failure).__name__}")
+        # A report during the pass carries the last pass's error too; only this one can take it back.
+        if self.error or self.last_error or not self.told:
+            try:
+                self.tell(self.error)
+            except Failed as failure:
+                log(f"could not report to mdma: {failure}")
+            except Exception as failure:  # noqa: BLE001 - as above
+                log(f"could not report to mdma: {type(failure).__name__}")
+        if self.error:
+            log(f"backup upload failed: {self.error}")
+        self.last_error = self.error
+        return self.error
 
 
 def main():

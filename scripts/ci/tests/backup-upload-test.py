@@ -39,7 +39,10 @@ class Cloud:
 
     def __init__(self):
         self.objects, self.puts, self.reports, self.links = {}, 0, [], 0
-        self.fail, self.told, self.link_host = {}, {}, m.BUCKET_HOST
+        self.fail, self.told, self.link_host, self.bucket = {}, {}, m.BUCKET_HOST, "bucket"
+        self.never = {}  # {object: the status every report of it gets}
+        self.last_issued = 0
+        self.link = None  # answered to a request for a link, instead of one
         cloud = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -63,13 +66,22 @@ class Cloud:
                 said = json.loads(body)
                 if step == "uploads":
                     cloud.links += 1
+                    if cloud.link is not None:
+                        return self.answer(200, json.dumps(cloud.link).encode())
                     name = f"day{cloud.links}/{said['sha256']}.tar"
                     url = f"https://{cloud.link_host}/bucket/{name}?signed=1"
                     return self.answer(200, json.dumps({"object": name, "url": url}).encode())
-                cloud.reports.append(said)
                 claim = said["uploaded"]
+                if claim and claim["object"] in cloud.never:
+                    return self.answer(cloud.never[claim["object"]], b"{}")
+                # As mdma does: a report no newer than the last one is a replay.
+                if said["issuedAt"] <= cloud.last_issued or abs(said["issuedAt"] - time.time() * 1000) > 300_000:
+                    return self.answer(409, b"{}")
+                cloud.last_issued = said["issuedAt"]
+                cloud.reports.append(said)
                 held = claim and cloud.objects.get(claim["object"])
-                return self.answer(200, json.dumps({"confirmed": bool(held) and len(held) == claim["size"]}).encode())
+                confirmed = bool(held) and len(held) == claim["size"]
+                return self.answer(200, json.dumps({"confirmed": confirmed, "bucket": cloud.bucket}).encode())
 
             def do_PUT(self):
                 cloud.puts += 1
@@ -107,7 +119,7 @@ class Cloud:
             Path(folder, "sig").write_bytes(base64.b64decode(headers["X-Node-Signature"]))
             subprocess.run(
                 ["openssl", "dgst", "-sha256", "-verify", f"{folder}/key", "-keyform", "DER", "-signature", f"{folder}/sig"],
-                input=b"calimero.node-backup.v1\n" + body, check=True, stdout=subprocess.DEVNULL,
+                input=b" " * 64 + b"calimero.node-backup.v1\n" + body, check=True, stdout=subprocess.DEVNULL,
             )
 
     def members(self):
@@ -149,8 +161,8 @@ class Case(unittest.TestCase):
         os.utime(file, (time.time() - age, time.time() - age))
         return file
 
-    def uploader(self):
-        return m.Uploader(str(self.root), str(self.home / "state.json"), m.Mdma("https://mdma.example.test", str(self.key)))
+    def uploader(self, url="https://mdma.example.test"):
+        return m.Uploader(str(self.root), str(self.home / "state.json"), m.Mdma(url, str(self.key)))
 
     def run_pass(self, up=None):
         return (up or self.uploader()).run_pass()
@@ -161,15 +173,15 @@ class Case(unittest.TestCase):
 
 class WhatLeaves(Case):
     def test_many_files_go_into_one_object_and_are_not_sent_again(self):
-        long_name = "app/" + "x" * 150 + ".snap"
-        for path in ("app/a.snap", "app/a.manifest", "cluster-key/1.0", long_name):
+        long_name = "app/" + "x" * 150
+        for path in ("app/a.snap", "app/a.snap.manifest", "cluster-key/1.0", long_name):
             self.put(path, path.encode())
         up = self.uploader()
         self.assertIsNone(self.run_pass(up))
         self.assertIsNone(self.run_pass(up))
         self.assertIsNone(self.run_pass())  # a restart, from the saved state
         self.assertEqual(self.cloud.puts, 1)
-        want = sorted((p, p.encode()) for p in ("app/a.snap", "app/a.manifest", "cluster-key/1.0", long_name))
+        want = sorted((p, p.encode()) for p in ("app/a.snap", "app/a.snap.manifest", "cluster-key/1.0", long_name))
         self.assertEqual(self.cloud.members(), want)
 
     def test_unfinished_hidden_and_planted_entries_stay(self):
@@ -247,7 +259,8 @@ class WhatLeaves(Case):
         up, scan = self.uploader(), m.scan
 
         def stale(root, now):
-            return {**scan(root, now), "a": [4, 1]}
+            found, unreadable = scan(root, now)
+            return {**found, "a": [4, 1]}, unreadable
 
         with mock.patch.object(m, "scan", stale):
             self.assertEqual(self.run_pass(up), "file-changed")
@@ -255,10 +268,40 @@ class WhatLeaves(Case):
         self.assertIsNone(self.run_pass(up))
         self.assertEqual(self.paths(), ["a", "b"])
 
-    def test_a_file_core_removed_meanwhile_is_no_error(self):
-        up, scan = self.uploader(), m.scan
-        with mock.patch.object(m, "scan", lambda r, n: {**scan(r, n), "gone": [4, 1]}):
+    def test_an_uploaded_file_core_removed_is_no_error(self):
+        self.put("a")
+        up = self.uploader()
+        self.run_pass(up)
+        (self.root / "a").unlink()
+        self.assertIsNone(self.run_pass(up))
+
+    def test_a_snapshot_goes_only_with_its_manifest(self):
+        self.put("app/1.snap", age=600)
+        self.put("app/2")
+        up = self.uploader()
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.paths(), ["app/2"])
+        self.assertAlmostEqual(self.cloud.reports[-1]["pendingSince"], time.time() - 600, delta=5)
+        self.put("app/1.snap.manifest")
+        with mock.patch.object(m, "BATCH_BYTES", 1):
             self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.cloud.puts, 2)
+        self.assertEqual(self.paths(), ["app/1.snap", "app/1.snap.manifest", "app/2"])
+
+    def test_a_snapshot_waits_when_its_manifest_cannot_be_read(self):
+        self.put("app/1.snap")
+        self.put("app/1.snap.manifest").chmod(0)
+        self.assertEqual(self.run_pass(), "file-changed")
+        self.assertEqual(self.cloud.puts, 0)
+
+    def test_a_manifest_uploaded_before_goes_again_with_its_snapshot(self):
+        self.put("app/1.snap.manifest")
+        up = self.uploader()
+        self.run_pass(up)
+        self.put("app/1.snap")
+        self.run_pass(up)
+        with tarfile.open(fileobj=io.BytesIO(list(self.cloud.objects.values())[1])) as tar:
+            self.assertEqual(sorted(tar.getnames()), ["app/1.snap", "app/1.snap.manifest"])
 
     def test_a_file_that_ends_early_is_refused(self):
         file = self.put("a", b"12345")
@@ -325,6 +368,17 @@ class WhenThingsFail(Case):
         self.run_pass()
         self.assertEqual([r["pendingSince"] for r in self.cloud.reports], [None])
 
+    def test_the_free_space_of_the_backup_disk_is_reported(self):
+        disk = {"f_blocks": 1000, "f_bavail": 375, "f_files": 100, "f_favail": 40}
+        for changes, percent in (({}, 37), ({"f_favail": 3}, 3), ({"f_bavail": 0}, 0), ({"f_files": 0, "f_favail": 0}, 37)):
+            now = mock.Mock(**disk | changes)
+            with mock.patch.object(m.os, "statvfs", lambda _path, now=now: now):
+                self.run_pass()
+            self.assertEqual(self.cloud.reports[-1]["diskFreePercent"], percent)
+        with mock.patch.object(m.os, "statvfs", side_effect=OSError):
+            self.run_pass()
+        self.assertEqual(self.cloud.reports[-1]["diskFreePercent"], 0)
+
     def test_a_bucket_that_stored_something_else_is_not_believed(self):
         self.put("a")
         for told in ({"md5": "AAAA"}, {"size": 1}):
@@ -337,7 +391,7 @@ class WhenThingsFail(Case):
     def test_mdma_not_seeing_the_object_leaves_the_file_waiting(self):
         self.put("a")
         up = self.uploader()
-        up.mdma.report = lambda *_a, **_k: False
+        up.mdma.report = lambda *_a, **_k: (False, "bucket")
         self.assertEqual(self.run_pass(up), "not-confirmed")
         self.assertEqual((up.done, up.inflight), ({}, None))
 
@@ -368,6 +422,258 @@ class WhenThingsFail(Case):
         (self.home / "state.json").write_text("{half")
         self.assertIsNone(self.run_pass())
         self.assertEqual(self.paths(), ["a"])
+
+
+    def test_an_upload_mdma_will_never_confirm_is_forgotten(self):
+        for status in (403, 422):
+            with self.subTest(status):
+                self.put(f"a{status}")
+                self.cloud.fail["report"] = 503
+                up = self.uploader()
+                self.assertEqual(self.run_pass(up), "mdma-refused")
+                self.cloud.fail.clear()
+                self.cloud.never[up.inflight["object"]] = status
+                self.put(f"b{status}")
+                self.assertIsNone(self.run_pass(up))
+                self.assertEqual(up.due(time.time()), {})
+
+    def test_a_malformed_link_is_an_error_not_a_crash(self):
+        self.put("a")
+        good = f"https://{m.BUCKET_HOST}/bucket/x"
+        for link in (
+            {"object": "x", "url": 5}, {"object": "x", "url": "https://[bad"}, {"object": "x"}, [], 5,
+            {"object": "x", "url": good + "\u00e9"}, {"object": "x", "url": good + " y\r\nHost: z"},
+        ):
+            with self.subTest(link):
+                self.cloud.link = link
+                self.assertIn(self.run_pass(), ("mdma-refused", "bad-url", "bucket-unreachable"))
+        self.assertEqual(self.cloud.puts, 0)
+
+    def test_an_answer_without_the_bucket_is_refused(self):
+        self.put("a")
+        self.cloud.bucket = None
+        self.assertEqual(self.run_pass(), "mdma-refused")
+
+    def test_over_its_limit_a_node_waits_and_then_sends_the_rest(self):
+        for n in range(6):
+            self.put(f"file{n}", b"12345", age=100 - n)
+        up, link, given = self.uploader(), m.Mdma.upload_link, []
+
+        def limited(mdma, *wanted):
+            if len(given) == 2:
+                raise m.Refused(429)
+            given.append(1)
+            return link(mdma, *wanted)
+
+        days = 0
+        with mock.patch.object(m, "BATCH_BYTES", 5), mock.patch.object(m.Mdma, "upload_link", limited):
+            while (error := self.run_pass(up)) is not None:
+                self.assertEqual((error, self.cloud.reports[-1]["error"]), ("over-limit", "over-limit"))
+                given.clear()
+                days += 1
+        self.assertEqual((days, self.paths()), (2, [f"file{n}" for n in range(6)]))
+
+    def test_a_long_upload_is_reported_while_it_runs(self):
+        self.put("a", b"x" * 3 * m.CHUNK)
+        clock = [0.0]
+
+        def sleep(seconds):
+            clock[0] += max(seconds, 0) + 200
+
+        with mock.patch.object(m.time, "monotonic", lambda: clock[0]), mock.patch.object(m.time, "sleep", sleep):
+            self.assertIsNone(self.run_pass())
+        early = [r for r in self.cloud.reports if r["uploaded"] is None]
+        self.assertEqual({r["error"] for r in early}, {None})
+        self.assertGreaterEqual(len(early), 2)
+        self.assertTrue(all(r["pendingSince"] for r in early))
+        self.assertEqual(self.cloud.puts, 1)
+
+    def test_a_report_that_fails_during_an_upload_does_not_stop_it(self):
+        self.put("a")
+        with mock.patch.object(m, "REPORT_SECONDS", -1):
+            up, report = self.uploader(), m.Mdma.report
+
+            def failing(mdma, *said):
+                if len(said) < 4 or said[3] is None:
+                    raise m.Failed("mdma-unreachable")
+                return report(mdma, *said)
+
+            with mock.patch.object(m.Mdma, "report", failing):
+                self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.paths(), ["a"])
+
+    def test_the_disk_is_read_no_faster_than_allowed(self):
+        slept = []
+        with mock.patch.object(m.time, "sleep", slept.append), mock.patch.object(m.time, "monotonic", lambda: 0):
+            list(self.uploader().paced([b"x" * m.BYTES_PER_SECOND, b"x" * m.BYTES_PER_SECOND]))
+        self.assertEqual(slept, [1, 2])
+
+
+class WhatMdmaIsTold(Case):
+    """An error or a waiting file must stay visible: mdma alerts once either has lasted 15 minutes."""
+
+    def test_a_file_that_can_never_be_read_stays_an_error_on_a_busy_node(self):
+        self.put("idle", age=600).chmod(0)
+        up = self.uploader()
+        self.assertEqual(self.run_pass(up), "file-changed")
+        for n in range(3):
+            self.cloud.reports.clear()
+            self.put(f"busy{n}", age=5000)  # uploaded before the bad one is read again
+            with mock.patch.object(m, "BATCH_BYTES", 1), mock.patch.object(m, "REPORT_SECONDS", -1):
+                self.assertEqual(self.run_pass(up), "file-changed")
+            self.assertGreaterEqual(len(self.cloud.reports), 2)
+            self.assertEqual({r["error"] for r in self.cloud.reports}, {"file-changed"})
+            self.assertAlmostEqual(self.cloud.reports[-1]["pendingSince"], time.time() - 600, delta=5)
+        (self.root / "idle").chmod(0o600)
+        self.assertIsNone(self.run_pass(up))
+        self.assertIsNone(self.cloud.reports[-1]["error"])
+
+    def test_a_waiting_file_that_disappears_is_an_error_for_a_while(self):
+        self.put("a")
+        self.cloud.fail["uploads"] = 503
+        up = self.uploader()
+        self.run_pass(up)
+        (self.root / "a").unlink()
+        self.cloud.fail.clear()
+        for _ in range(2):
+            self.assertEqual(self.run_pass(up), "file-lost")
+            self.assertEqual(self.cloud.reports[-1]["error"], "file-lost")
+        up.lost_at -= m.LOST_SECONDS
+        self.assertIsNone(self.run_pass(up))
+
+    def test_a_file_that_disappears_with_its_upload_unconfirmed_is_an_error(self):
+        self.put("a")
+        self.cloud.fail["after-put"] = 0
+        up = self.uploader()
+        self.assertEqual(self.run_pass(up), "bucket-unreachable")
+        (self.root / "a").unlink()
+        self.cloud.fail.clear()
+        held = dict(self.cloud.objects)
+        self.cloud.objects.clear()
+        self.assertEqual(self.run_pass(up), "file-lost")
+        # The same, but the object did arrive.
+        self.put("b")
+        up = self.uploader()
+        self.cloud.fail["after-put"] = 0
+        self.run_pass(up)
+        (self.root / "b").unlink()
+        self.cloud.fail.clear()
+        self.assertIsNone(self.run_pass(up))
+        self.assertTrue(held)
+
+    def test_one_damaged_entry_does_not_stop_the_rest(self):
+        for path in ("good", "bad", "broken/file", "fine/file"):
+            self.put(path)
+        real_stat, real_open = os.stat, os.open
+
+        def stat(path, *args, **kwargs):
+            if path == "bad":
+                raise OSError(5, "Input/output error")
+            return real_stat(path, *args, **kwargs)
+
+        def open_(path, *args, **kwargs):
+            if path == "broken":
+                raise OSError(117, "Structure needs cleaning")
+            return real_open(path, *args, **kwargs)
+
+        up = self.uploader()
+        with mock.patch.object(m.os, "stat", stat), mock.patch.object(m.os, "open", open_):
+            self.assertEqual(self.run_pass(up), "file-unreadable")
+            self.assertEqual(self.run_pass(up), "file-unreadable")
+        self.assertEqual(self.paths(), ["fine/file", "good"])
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.paths(), ["bad", "broken/file", "fine/file", "good"])
+
+    def test_a_file_in_a_folder_that_cannot_be_read_now_is_not_lost(self):
+        self.put("app/a")
+        self.cloud.fail["uploads"] = 503
+        up, real_open = self.uploader(), os.open
+        self.run_pass(up)
+        self.cloud.fail.clear()
+
+        def open_(path, *args, **kwargs):
+            if path == "app":
+                raise OSError(5, "Input/output error")
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch.object(m.os, "open", open_):
+            for _ in range(2):
+                self.assertEqual(self.run_pass(up), "file-unreadable")
+        (self.root / "app/a").unlink()
+        self.assertEqual(self.run_pass(up), "file-lost")
+
+    def test_a_surprise_is_a_fixed_code_and_names_no_file(self):
+        self.put("secret-name")
+        logged = []
+        with mock.patch.object(m, "log", logged.append), mock.patch.object(
+            m, "scan", side_effect=RuntimeError("secret-name")
+        ):
+            self.assertEqual(self.run_pass(), "internal")
+        self.assertEqual(self.cloud.reports[-1]["error"], "internal")
+        self.assertNotIn("secret-name", " ".join(logged))
+        with mock.patch.object(m, "log", logged.append), mock.patch.object(
+            m.Mdma, "report", side_effect=RuntimeError("secret-name")
+        ):
+            self.run_pass()
+        self.assertNotIn("secret-name", " ".join(logged))
+
+    def test_too_many_files_are_an_error_before_they_stop_the_uploads(self):
+        for n in range(3):
+            self.put(f"file{n}")
+        up = self.uploader()
+        with mock.patch.object(m, "MANY_FILES", 3):
+            self.assertIsNone(self.run_pass(up))
+        with mock.patch.object(m, "MANY_FILES", 2):
+            self.put("file3")
+            self.assertEqual(self.run_pass(up), "too-many-files")
+        self.assertEqual(len(self.paths()), 4)
+        with mock.patch.object(m, "MAX_FILES", 3):
+            self.put("file4")
+            self.assertEqual(self.run_pass(up), "too-many-files")
+        self.assertEqual(len(self.paths()), 4)
+
+
+class AnotherDestination(Case):
+    def test_another_mdma_gets_everything_again(self):
+        self.put("a")
+        self.run_pass()
+        self.assertIsNone(self.run_pass(self.uploader("https://other.example.test")))
+        self.assertEqual(self.paths(), ["a", "a"])
+
+    def test_another_bucket_gets_everything_again(self):
+        self.put("a")
+        self.put("b")
+        self.run_pass()
+        for new_file in (None, "c"):
+            with self.subTest(new_file):
+                self.cloud.bucket += "-new"
+                self.cloud.objects.clear()
+                if new_file:
+                    self.put(new_file, age=30)
+                up = self.uploader()
+                self.run_pass(up)
+                self.run_pass(up)
+                self.assertEqual(sorted(set(self.paths())), ["a", "b"] + ([new_file] if new_file else []))
+                puts = self.cloud.puts
+                self.run_pass(self.uploader())
+                self.assertEqual(self.cloud.puts, puts)
+
+    def test_a_bucket_changed_during_an_upload_gets_everything_again(self):
+        self.put("a")
+        up = self.uploader()
+        self.run_pass(up)
+        self.put("b")
+        self.cloud.fail["report"] = 503
+        self.run_pass(up)
+        self.cloud.fail.clear()
+        self.cloud.objects.clear()
+        self.cloud.bucket = "new"
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.paths(), ["a", "b"])
+
+    def test_the_signed_prefix_is_the_one_mdma_uses(self):
+        # mdma's tests/test_node_backups.py pins the same digest.
+        self.assertEqual(hashlib.sha256(m.SIGNED_PREFIX).hexdigest(), "73bdf28abde12ca044d5f762f84b77da28eba7319fb17e8c67e5cb33e623697f")
 
 
 class Killed(Case):
