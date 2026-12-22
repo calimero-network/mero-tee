@@ -1,0 +1,23 @@
+name: bench-backup-upload
+on:
+  push:
+    branches: [bench/backup-upload]
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [large, quiet, normal, busy, kill, outage]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: nproc; free -m | head -2; df -h / | tail -1; python3 --version
+      - run: bench/setup.sh ${{ matrix.scenario }}
+      - run: sudo --preserve-env=GITHUB_STEP_SUMMARY python3 bench/run.py ${{ matrix.scenario }}
+      - if: always()
+        run: sudo journalctl -u calimero-backup-upload --no-pager | cut -c1-200 | tail -40; cat bench/standin.log
