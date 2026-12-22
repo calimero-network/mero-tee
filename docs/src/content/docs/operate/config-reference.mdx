@@ -286,9 +286,10 @@ files to a bucket. The node holds no cloud credential:
 
 A finished file is a regular file whose name does not start with `.` or end in
 `.tmp` and that has not changed for 5 seconds. Links are never followed. The
-helper deletes nothing: with over 100,000 files in the directory it reports an
-error, and with over 250,000 it uploads nothing. It reads at most 64 MiB/s, and
-each file twice, so one leaves at half that.
+helper deletes nothing. With over 100,000 files in the directory it reports an
+error and goes on, oldest files first. New files wait only while 300,000
+uploaded ones are still there. It reads at most 64 MiB/s, and each file twice,
+so one leaves at half that.
 
 mdma alerts when a node stops reporting, when a file waits or an error lasts,
 when a waiting file disappears, and when the backup disk is nearly full. It

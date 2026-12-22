@@ -206,8 +206,8 @@ class WhatLeaves(Case):
         self.put("app/1.snap", age=1.1)
         self.put("app/1.snap.manifest", age=0)
         self.put("clock-was-wrong", age=-3600)
-        found, _ = m.scan(self.root, time.time() - 1)
-        self.assertEqual(list(found), ["clock-was-wrong"])
+        found = m.scan(self.root, time.time() - 1, set())
+        self.assertEqual([path for path, _, _ in found], ["clock-was-wrong"])
 
     def test_a_file_swapped_for_a_link_after_the_scan_is_not_followed(self):
         secret = self.home / "secret"
@@ -266,9 +266,9 @@ class WhatLeaves(Case):
         self.put("b")
         up, scan = self.uploader(), m.scan
 
-        def stale(root, now):
-            found, unreadable = scan(root, now)
-            return {**found, "a": [4, 1]}, unreadable
+        def stale(*args):
+            for path, seen, other in scan(*args):
+                yield path, [4, 1] if path == "a" else seen, other
 
         with mock.patch.object(m, "scan", stale):
             self.assertEqual(self.run_pass(up), "file-changed")
@@ -302,6 +302,9 @@ class WhatLeaves(Case):
         self.assertIsNone(self.run_pass(up))
         self.assertEqual(self.paths(), ["app/2"])
         self.assertAlmostEqual(self.cloud.reports[-1]["pendingSince"], time.time() - 600, delta=5)
+        self.put("app/1.snap.manifest", age=0)  # may still be written
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.paths(), ["app/2"])
         self.put("app/1.snap.manifest")
         with mock.patch.object(m, "BATCH_BYTES", 1):
             self.assertIsNone(self.run_pass(up))
@@ -455,7 +458,7 @@ class WhenThingsFail(Case):
                 self.cloud.never[up.inflight["object"]] = status
                 self.put(f"b{status}")
                 self.assertIsNone(self.run_pass(up))
-                self.assertEqual(up.due(time.time()), {})
+                self.assertEqual(up.waiting, [])
 
     def test_a_malformed_link_is_an_error_not_a_crash(self):
         self.put("a")
@@ -607,7 +610,7 @@ class WhatMdmaIsTold(Case):
     def test_a_file_in_a_folder_that_cannot_be_read_now_is_not_lost(self):
         self.put("app/a")
         self.cloud.fail["uploads"] = 503
-        up, real_open = self.uploader(), os.open
+        up, real_open, real_lstat = self.uploader(), os.open, os.lstat
         self.run_pass(up)
         self.cloud.fail.clear()
 
@@ -616,7 +619,12 @@ class WhatMdmaIsTold(Case):
                 raise OSError(5, "Input/output error")
             return real_open(path, *args, **kwargs)
 
-        with mock.patch.object(m.os, "open", open_):
+        def lstat(path, *args, **kwargs):
+            if str(path).endswith("app/a"):
+                raise OSError(5, "Input/output error")
+            return real_lstat(path, *args, **kwargs)
+
+        with mock.patch.object(m.os, "open", open_), mock.patch.object(m.os, "lstat", lstat):
             for _ in range(2):
                 self.assertEqual(self.run_pass(up), "file-unreadable")
         (self.root / "app/a").unlink()
@@ -637,7 +645,7 @@ class WhatMdmaIsTold(Case):
             self.run_pass()
         self.assertNotIn("secret-name", " ".join(logged))
 
-    def test_too_many_files_are_an_error_before_they_stop_the_uploads(self):
+    def test_too_many_files_are_an_error_and_are_still_uploaded(self):
         for n in range(3):
             self.put(f"file{n}")
         up = self.uploader()
@@ -647,10 +655,98 @@ class WhatMdmaIsTold(Case):
             self.put("file3")
             self.assertEqual(self.run_pass(up), "too-many-files")
         self.assertEqual(len(self.paths()), 4)
-        with mock.patch.object(m, "MAX_FILES", 3):
-            self.put("file4")
+
+
+class ManyFiles(Case):
+    """More files than are kept in memory: all are uploaded in the end, oldest first, and none twice."""
+
+    def setUp(self):
+        super().setUp()
+        self.limit("MAX_WAITING", 3)
+
+    def limit(self, name, value):
+        patch = mock.patch.object(m, name, value)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_they_go_in_parts_oldest_first(self):
+        self.limit("BATCH_BYTES", 12)
+        ages = {n: 1000 - 10 * (n * 7 % 20) for n in range(20)}
+        for n, age in ages.items():
+            self.put(f"app{n % 3}/{n:02}.snap", age=age)
+            self.put(f"app{n % 3}/{n:02}.snap.manifest", age=age - 1)
+        up, sizes, real = self.uploader(), [], m.Uploader.keep_oldest
+
+        def keep_oldest(self):
+            sizes.append(len(self.waiting))
+            real(self)
+            sizes.append(-len(self.waiting))
+
+        with mock.patch.object(m.Uploader, "keep_oldest", keep_oldest):
+            self.assertIsNone(self.run_pass(up))
+        self.assertEqual((max(sizes), min(sizes)), (6, -3))
+        went = [int(tarfile.open(fileobj=io.BytesIO(o)).getnames()[0][5:7]) for o in self.cloud.objects.values()]
+        self.assertEqual(went, sorted(ages, key=lambda n: -ages[n]))
+        now, left = time.time(), [ages[n] for n in went[1:]]
+        for report, age in zip(self.cloud.reports, left):
+            self.assertAlmostEqual(report["pendingSince"], now - age, delta=5)
+        self.assertIsNone(self.cloud.reports[-1]["pendingSince"])
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.cloud.puts, 20)
+
+    def test_what_cannot_go_does_not_keep_the_rest_from_going(self):
+        for n in range(5):
+            self.put(f"no-manifest{n}.snap", age=900)
+            self.put(f"unreadable{n}", age=800).chmod(0)
+            self.put(f"good{n}", age=100)
+        up = self.uploader()
+        self.assertEqual(self.run_pass(up), "file-changed")
+        self.assertEqual(self.paths(), [f"good{n}" for n in range(5)])
+        self.assertAlmostEqual(self.cloud.reports[-1]["pendingSince"], time.time() - 900, delta=5)
+
+    def test_new_ones_wait_while_too_many_uploaded_ones_are_there(self):
+        self.limit("MAX_DONE", 4)
+        self.limit("MAX_WAITING", 5)
+        self.limit("MANY_FILES", 3)
+        for n in range(12):
+            self.put(f"file{n:02}", age=1000 - n)
+        up, rounds = self.uploader(), 0
+        while True:
             self.assertEqual(self.run_pass(up), "too-many-files")
-        self.assertEqual(len(self.paths()), 4)
+            self.assertLessEqual(len(up.done), 4)
+            done = json.loads((self.home / "state.json").read_text())["done"]
+            self.assertLessEqual(set(done), set(self.paths()))
+            if len(self.paths()) == 12:
+                break
+            self.assertAlmostEqual(self.cloud.reports[-1]["pendingSince"], time.time() - 1000 + len(self.paths()), delta=5)
+            for path in done:  # as merod does
+                (self.root / path).unlink(missing_ok=True)
+            rounds += 1
+        self.assertEqual(rounds, 2)
+        self.assertEqual(self.paths(), [f"file{n:02}" for n in range(12)])
+
+    def test_the_weekly_copy_goes_on_while_new_ones_wait(self):
+        self.limit("MAX_DONE", 3)
+        for path in ("a", "b"):
+            self.put(path)
+        up = self.uploader()
+        self.run_pass(up)
+        for n in range(4):
+            self.put(f"new{n}.snap", age=5000)
+            self.put(f"new{n}.snap.manifest", age=5000)
+        up.done["a"][2] -= WEEK
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.paths(), ["a", "a", "b"])
+
+    def test_a_file_core_removes_when_its_weekly_copy_is_due_is_no_error(self):
+        self.put("a")
+        up = self.uploader()
+        self.run_pass(up)
+        up.done["a"][2] -= WEEK
+        self.cloud.fail["uploads"] = 503
+        self.assertEqual(self.run_pass(up), "mdma-refused")
+        (self.root / "a").unlink()
+        self.assertIsNone(self.run_pass(up))
 
 
 class AnotherDestination(Case):
@@ -703,6 +799,8 @@ class WhatCoreReads(Case):
         return json.loads((self.home / "state.json").read_text())
 
     def test_the_example_is_what_the_helper_writes(self):
+        # core's tests pin the same digest: a change here is a change of the format.
+        self.assertEqual(hashlib.sha256(EXAMPLE.read_bytes()).hexdigest(), "ea45d6645786110fa308d663829ca855c03b3a2adfbb37978f2ddafd623cbb49")
         example = json.loads(EXAMPLE.read_text())
         for path, (size, mtime_ns, _) in example["done"].items():
             file = self.put(path, bytes(size))
