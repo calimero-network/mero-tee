@@ -285,7 +285,7 @@ while read -r checksum archive; do
   fi
 done < "${tmp_dir}/kms-checksums.txt"
 
-cert_identity_regex="${COSIGN_CERTIFICATE_IDENTITY_REGEXP:-^https://github.com/${repo}/.github/workflows/release-kms.yaml@refs/heads/master$}"
+cert_identity_regex="${COSIGN_CERTIFICATE_IDENTITY_REGEXP:-^https://github\.com/${repo//./\\.}/\.github/workflows/release-kms\.yaml@refs/heads/master$}"
 cert_oidc_issuer="${COSIGN_CERTIFICATE_OIDC_ISSUER:-https://token.actions.githubusercontent.com}"
 
 for asset in "${signed_json_assets[@]}" "${archives[@]}"; do

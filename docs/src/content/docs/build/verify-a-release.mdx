@@ -62,7 +62,7 @@ scripts/release/verify-node-image-gcp-release-assets.sh mero-tee-v<version>
   `cosign verify-blob` against the asset's signature, pinning the
   **signer identity** and **OIDC issuer**:
   - identity (default): the release workflow, e.g.
-    `^https://github.com/calimero-network/mero-tee/.github/workflows/release-kms.yaml@refs/heads/master$`
+    `^https://github\.com/calimero-network/mero-tee/\.github/workflows/release-kms\.yaml@refs/heads/master$`
     (the node-image script pins `release-node-image-gcp.yaml`).
   - OIDC issuer (default): `https://token.actions.githubusercontent.com`.
 
