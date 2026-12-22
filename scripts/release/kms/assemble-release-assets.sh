@@ -67,6 +67,9 @@ for profile in "${profiles[@]}"; do
     jq -e --arg p "${profile}" --arg k "${key}" '.profiles[$p][$k] | type == "array" and length > 0' "${node_policy_file}" >/dev/null \
       || fail "${node_tag} has no ${profile} node ${key}"
   done
+  jq -e -L "${rules_dir}" --slurpfile retired "${rules_dir}/retired-firmware-pairs.json" 'include "firmware-pairs";
+    [{mrtd: .policy.allowed_mrtd[0], rtmr0: .policy.allowed_rtmr0[0]}] | unretired($retired) == .' "${dir}/kms-measurements.json" >/dev/null \
+    || fail "The KMS ${profile} probe measured a retired firmware pair, or retired-firmware-pairs.json is unreadable"
 done
 
 kms_measurements() { printf 'probe-artifacts/kms-probe-%s-%s/kms-measurements.json' "${version}" "$1"; }
@@ -122,11 +125,12 @@ for profile in "${profiles[@]}"; do
     --slurpfile kms "$(kms_measurements "${profile}")" \
     --slurpfile peers "probe-artifacts/kms-probe-${version}-${profile}/peer-allowed-firmware.json" \
     --slurpfile node "${node_policy_file}" \
+    --slurpfile retired "${rules_dir}/retired-firmware-pairs.json" \
     'include "tcb-policy"; include "firmware-pairs";
     ($kms[0].policy) as $k
     | ($node[0].profiles[$profile]) as $n
     | (([{mrtd: $k.allowed_mrtd[0], rtmr0: $k.allowed_rtmr0[0]}] + $peers[0] | pairs_lowered | distinct_in_order)[:3] | firmware_pairs_lower) as $kp
-    | ($n.allowed_firmware | firmware_pairs_lower) as $np
+    | ($n.allowed_firmware | firmware_pairs_lower | unretired($retired) | firmware_pairs_lower) as $np
     | if tcb_list_ok($k.allowed_tcb_statuses) and tcb_list_ok($n.allowed_tcb_statuses) then . else error("a TCB status list is neither uptodate nor uptodate and outofdate") end
     | {
       schema_version: 1,

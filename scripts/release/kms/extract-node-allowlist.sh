@@ -63,12 +63,15 @@ if ! jq -e -L "${TCB_RULE_DIR}" --arg p "${profile}" 'include "tcb-policy"; tcb_
   exit 1
 fi
 
-# A node release from before firmware pairs has one MRTD and one RTMR0.
-jq --arg p "${profile}" '.profiles[$p] | {
+# A node release from before firmware pairs has one MRTD and one RTMR0. Pairs
+# retired since it was published are not baked.
+jq -L "${TCB_RULE_DIR}" --slurpfile retired "${TCB_RULE_DIR}/retired-firmware-pairs.json" --arg p "${profile}" 'include "firmware-pairs";
+  .profiles[$p] | {
     allowed_tcb_statuses,
-    allowed_firmware: (.allowed_firmware // (
+    allowed_firmware: ((.allowed_firmware // (
       if (.allowed_mrtd | length) == 1 and (.allowed_rtmr0 | length) == 1
-      then [{mrtd: .allowed_mrtd[0], rtmr0: .allowed_rtmr0[0]}] else null end)),
+      then [{mrtd: .allowed_mrtd[0], rtmr0: .allowed_rtmr0[0]}] else null end))
+      | if firmware_pairs_ok then unretired($retired) else . end),
     allowed_rtmr1, allowed_rtmr2, allowed_rtmr3
   }' "${src}" > "${out}.tmp"
 

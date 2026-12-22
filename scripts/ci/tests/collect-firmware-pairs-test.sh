@@ -261,6 +261,27 @@ for bad in '[{"mrtd": "abc", "rtmr0": "abc"}]' '{}' "$(pairs 1 1 | jq -c .)"; do
   fi
 done
 
+# A retired pair is never listed again. Runs a copy of the scripts beside its own deny list.
+cp -R "${REPO_ROOT}/scripts/release" "${TMP}/release"
+COLLECT="${TMP}/release/collect-firmware-pairs.sh"
+DENY="${TMP}/release/retired-firmware-pairs.json"
+
+reset
+asset_pairs mero-tee-v2.3.2 2 3; asset_pairs mero-tee-v2.3.1 4 5
+releases mero-tee-v2.3.2 mero-tee-v2.3.1
+pairs 2 | jq '.[0].mrtd |= ascii_upcase' >| "${DENY}"
+expect_pairs "a retired carried pair is dropped, and does not use up a place" 1 1 3 4
+pairs 1 >| "${DENY}"
+expect_fail "a retired fresh pair stops the run" 1
+report present "$(grep -c "retired" "${TMP}/stderr" | sed 's/^[1-9][0-9]*$/present/')" "the failure says the pair is retired"
+for bad in '' '{}' '[{"mrtd": "abc", "rtmr0": "abc"}]' 'not json'; do
+  echo "${bad}" >| "${DENY}"
+  expect_fail "a malformed deny list: '${bad}'" 1
+done
+rm -f "${DENY}"
+expect_fail "a missing deny list" 1
+report "[]" "$(jq -c . "${REPO_ROOT}/scripts/release/retired-firmware-pairs.json" 2>/dev/null || echo missing)" "the committed deny list starts empty"
+
 if [[ "${failures}" -gt 0 ]]; then
   echo "${failures} check(s) failed"
   exit 1

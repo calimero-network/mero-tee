@@ -89,6 +89,23 @@ assemble "a malformed carried pair" refused "${UP}" "${UP}" "echo '[{\"mrtd\": \
 assemble "a node release without pairs" refused "${UP}" "${UP}" "jq 'del(.profiles[\"debug\"].allowed_firmware)' node-policy/published-mrtds.json > n.json && mv n.json node-policy/published-mrtds.json"
 assemble "a node release with a duplicate pair" refused "${UP}" "${UP}" "jq '.profiles[\"debug\"].allowed_firmware += .profiles[\"debug\"].allowed_firmware' node-policy/published-mrtds.json > n.json && mv n.json node-policy/published-mrtds.json"
 
+# Retired pairs, from a copy of the scripts beside its own deny list.
+cp -R "${REPO_ROOT}/scripts/release" "${TMP}/release"
+ASSEMBLE="${TMP}/release/kms/assemble-release-assets.sh"
+DENY="${TMP}/release/retired-firmware-pairs.json"
+retired() { jq -nc --arg h "$(hex "$1")" '[{mrtd: $h, rtmr0: $h}]' >| "${DENY}"; }
+# The locked-read-only KMS probe measures pair 13; its node release lists 15.
+retired 13
+assemble "a retired fresh KMS pair" refused "${UP}" "${UP}"
+retired 15
+assemble "a node release of only retired pairs" refused "${UP}" "${UP}"
+assemble "a retired node pair beside another" accepted "${UP}" "${UP}" \
+  "jq '.profiles[\"locked-read-only\"].allowed_firmware += [{mrtd: \"$(hex 99)\", rtmr0: \"$(hex 99)\"}]' node-policy/published-mrtds.json > n.json && mv n.json node-policy/published-mrtds.json"
+report "$(hex 99)" "$(jq -r '.policy.node_allowed_firmware | map(.mrtd) | join("/")' "${TMP}/a_retired_node_pair_beside_another/release-assets/kms-attestation-policy.locked-read-only.json")" "the retired node pair is not published"
+rm -f "${DENY}"
+assemble "a missing deny list" refused "${UP}" "${UP}"
+ASSEMBLE="${REPO_ROOT}/scripts/release/kms/assemble-release-assets.sh"
+
 # The signed policy carries no acknowledgement field.
 if jq -e 'has("tcb_recovery_ack")' "${TMP}/KMS_and_node_allow_outofdate/release-assets/kms-attestation-policy.json" >/dev/null; then
   report absent present "the policy has no acknowledgement field"

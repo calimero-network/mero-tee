@@ -27,6 +27,9 @@ set -euo pipefail
 # Env: GITHUB_REPOSITORY (default calimero-network/mero-tee), `gh` credentials.
 # Output: the JSON array of pairs on stdout.
 #
+# Pairs in retired-firmware-pairs.json are never carried, and a retired fresh
+# pair stops the run.
+#
 # Every release read is verified with the cosign bundle against the same
 # identity merod and verify-node-policy.sh pin. A release that has the asset but
 # fails verification, has no bundle, or lists a malformed pair stops the run:
@@ -66,10 +69,23 @@ if [[ -n "${legacy_mrtd}${legacy_rtmr0}" && ( -z "${legacy_mrtd}" || -z "${legac
 fi
 
 RULES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+retired_file="${RULES_DIR}/retired-firmware-pairs.json"
 jqp() { jq -L "${RULES_DIR}" "$@"; }
+
+# shellcheck disable=SC2016 # jq program, not shell
+if ! jqp -ne --slurpfile retired "${retired_file}" 'include "firmware-pairs"; [] | unretired($retired)' >/dev/null 2>&1; then
+  echo "::error::${retired_file} is missing or is not a list of firmware pairs" >&2
+  exit 1
+fi
 
 if ! acc="$(jqp -ce 'include "firmware-pairs"; if . == [] then . else firmware_pairs_lower end' "${fresh_file}" 2>/dev/null)"; then
   echo "::error::${fresh_file} is not a list of firmware pairs (96 hex characters each, at most 32)" >&2
+  exit 1
+fi
+
+# shellcheck disable=SC2016 # jq program, not shell
+if ! jqp -e --slurpfile retired "${retired_file}" 'include "firmware-pairs"; unretired($retired) == .' <<< "${acc}" >/dev/null; then
+  echo "::error::a fresh firmware pair is retired (${retired_file}): ${acc}" >&2
   exit 1
 fi
 
@@ -87,7 +103,7 @@ asset_pairs() {
     legacy="[{mrtd: (${legacy_mrtd}), rtmr0: (${legacy_rtmr0})}]"
   fi
   # shellcheck disable=SC2016 # jq program, not shell
-  jqp -ce 'include "firmware-pairs"; ('"${pairs_path}"') as $p | (if $p != null then $p else '"${legacy}"' end) | firmware_pairs_lower' "${file}"
+  jqp -ce --slurpfile retired "${retired_file}" 'include "firmware-pairs"; ('"${pairs_path}"') as $p | (if $p != null then $p else '"${legacy}"' end) | firmware_pairs_lower | unretired($retired)' "${file}"
 }
 
 work="$(mktemp -d)"

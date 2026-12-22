@@ -471,6 +471,11 @@ jobs:
         shell: bash
         run: scripts/ci/tests/kms-inference-policy-signing-test.sh
 
+      - name: Check the inference policy never lists a retired firmware pair
+        id: inference_probe_retired_pair_test
+        shell: bash
+        run: scripts/ci/tests/inference-probe-retired-pair-test.sh
+
       # Logs leave the TEE for an endpoint the VM operator chooses. Every image
       # routes them through egress-guard.vrl first; runs it with the pinned
       # Vector release and validates each generated config.
@@ -507,6 +512,7 @@ jobs:
             --checks-line "- image-number allocation test: ${{ steps.allocate_image_version_test.outcome }}" \
             --checks-line "- KMS release publishes over a draft: ${{ steps.kms_get_version_info_test.outcome }}" \
             --checks-line "- firmware pair rules: ${{ steps.firmware_pairs_jq_test.outcome }}" \
+            --checks-line "- inference policy drops retired pairs: ${{ steps.inference_probe_retired_pair_test.outcome }}" \
             --checks-line "- firmware pairs carried from signed releases: ${{ steps.collect_firmware_pairs_test.outcome }}" \
             --checks-line "- node release publishes firmware pairs: ${{ steps.node_published_firmware_test.outcome }}" \
             --checks-line "- token files created under umask: ${{ steps.secret_umask_test.outcome }}" \

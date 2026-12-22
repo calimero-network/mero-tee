@@ -12,6 +12,12 @@ def pairs_lowered: map({mrtd: (.mrtd | ascii_downcase), rtmr0: (.rtmr0 | ascii_d
 def firmware_pairs_lower:
   if firmware_pairs_ok then pairs_lowered else error("not a list of valid firmware pairs") end;
 
+# `$retired` is retired-firmware-pairs.json read with --slurpfile. Keeps the pairs it does not name.
+def unretired($retired):
+  if ($retired | length) == 1 and ($retired[0] | . == [] or firmware_pairs_ok)
+  then ($retired[0] | pairs_lowered) as $r | map(select(([.] | pairs_lowered) - $r != []))
+  else error("retired-firmware-pairs.json is not a list of firmware pairs") end;
+
 def distinct_in_order: reduce .[] as $v ([]; if index([$v]) then . else . + [$v] end);
 
 # The legacy per-register list a pair list implies: its values, once each, in pair order.

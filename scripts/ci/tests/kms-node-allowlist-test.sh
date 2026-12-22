@@ -120,6 +120,22 @@ report "${HEX}:${HEX}" "$(jq -r '.allowed_firmware[] | .mrtd + ":" + .rtmr0' "${
 report refused "$(legacy_policy "[\"${HEX}\", \"${HEX2}\"]" null)" "a release with two MRTDs and no pairs"
 report refused "$(legacy_policy "[\"${HEX}\"]" '[]')" "an empty pair list is not replaced by the MRTD and RTMR0"
 
+# A retired pair is not baked into the image, and a list of only retired pairs is refused.
+cp -R "${REPO_ROOT}/scripts/release" "${TMP}/release"
+retired_extract() {
+  policy allowed_firmware "$1" > "${TMP}/policy-retired.json"
+  if bash "${TMP}/release/kms/extract-node-allowlist.sh" "${TMP}/policy-retired.json" locked-read-only "${TMP}/retired-out.json" >/dev/null 2>&1; then
+    jq -r '.allowed_firmware | map(.mrtd + ":" + .rtmr0) | join(",")' "${TMP}/retired-out.json"
+  else
+    echo refused
+  fi
+}
+jq -n --argjson p "$(pair "${HEX}" "${HEX}")" '[$p]' >| "${TMP}/release/retired-firmware-pairs.json"
+report "${HEX2}:${HEX2}" "$(retired_extract "[$(pair "${HEX^^}" "${HEX}"), $(pair "${HEX2}" "${HEX2}")]")" "a retired node pair is not baked"
+report refused "$(retired_extract "[$(pair "${HEX}" "${HEX}")]")" "a node list of only retired pairs"
+rm -f "${TMP}/release/retired-firmware-pairs.json"
+report refused "$(retired_extract "[$(pair "${HEX2}" "${HEX2}")]")" "a missing deny list"
+
 # The profile asked for has to exist.
 if bash "${EXTRACT}" "${TMP}/policy.json" debug "${TMP}/out.json" >/dev/null 2>&1; then
   report refused accepted "a missing profile"

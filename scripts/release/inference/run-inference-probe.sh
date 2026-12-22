@@ -258,6 +258,9 @@ jq --arg profile "${PROFILE}" --arg shape "${VM_MACHINE_TYPE}" '{
 jq -e '[.allowed_tcb_statuses, .allowed_firmware, .allowed_mrtd, .allowed_rtmr0, .allowed_rtmr1, .allowed_rtmr2, .allowed_rtmr3]
   | all(type == "array" and length > 0)' "${policy}" >/dev/null \
   || { echo "::error::the inference policy is incomplete: $(cat "${policy}")"; exit 1; }
+jq -e -L "${script_dir}/.." --slurpfile retired "${script_dir}/../retired-firmware-pairs.json" \
+  'include "firmware-pairs"; .allowed_firmware | unretired($retired) == .' "${policy}" >/dev/null \
+  || { rm -f "${policy}"; echo "::error::the inference probe measured a retired firmware pair, or retired-firmware-pairs.json is unreadable"; exit 1; }
 
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   {
