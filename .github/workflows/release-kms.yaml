@@ -50,6 +50,9 @@ on:
       - ".github/workflows/release-kms.yaml"
       - "scripts/attestation/**"
       - "scripts/release/kms/**"
+      - "scripts/release/collect-firmware-pairs.sh"
+      - "scripts/release/firmware-pairs.jq"
+      - "scripts/release/retired-firmware-pairs.json"
   workflow_dispatch:
     inputs:
       log_verbosity:
