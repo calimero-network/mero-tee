@@ -275,6 +275,10 @@ files to a bucket. The node holds no cloud credential:
 4. Every file still in the directory is uploaded again after 7 days, so the
    bucket's 45-day expiry never takes the only copy of one merod wrote once. A
    node given another mdma or bucket uploads everything to it from the start.
+5. What is uploaded is kept in `/mnt/data/backup-upload/state.json`. Its path is
+   written to `merod.env` as `MEROD_BACKUP_UPLOAD_STATE`, and the URL as
+   `MEROD_BACKUP_UPLOAD_URL`, so that a merod that removes old backups removes
+   only files listed there as uploaded to this mdma.
 
 | Metadata key | Value | When absent |
 | --- | --- | --- |

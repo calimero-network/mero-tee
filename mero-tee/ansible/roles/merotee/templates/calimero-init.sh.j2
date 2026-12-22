@@ -1293,6 +1293,10 @@ if [[ -n "$BACKUP_UPLOAD_URL" ]]; then
   chmod 0700 "$DATA_MOUNT/backup-upload"
   chown -R calimero-backup: "$DATA_MOUNT/backup-upload"
   printf 'BACKUP_UPLOAD_URL="%s"\n' "$BACKUP_UPLOAD_URL" > "$BACKUP_UPLOAD_ENV"
+  # merod removes an old backup only once this state, of this same URL, lists it.
+  printf 'MEROD_BACKUP_UPLOAD_STATE="%s"\n' "$DATA_MOUNT/backup-upload/state.json" >> /etc/calimero/merod.env
+  printf 'MEROD_BACKUP_UPLOAD_URL="%s"\n' "$BACKUP_UPLOAD_URL" >> /etc/calimero/merod.env
+  chmod 0644 /etc/calimero/merod.env
 fi
 
 

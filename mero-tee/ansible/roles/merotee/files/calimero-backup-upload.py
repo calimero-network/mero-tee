@@ -12,12 +12,16 @@ may lie: nothing but regular files under BACKUP_DIR, which merod has sealed,
 ever leaves. Error codes and counts are logged, never a file's name or a link.
 
 merod must remove files it no longer needs: with over MAX_FILES in the
-directory nothing is uploaded, and an error says so from MANY_FILES on.
+directory nothing is uploaded, and an error says so from MANY_FILES on. It reads
+STATE_FILE to know which it may remove, so `done` there holds confirmed uploads
+to that `url` and `bucket` only, at any moment. scripts/ci/tests/fixtures/ has
+an example. Another layout needs another STATE_FORMAT.
 
 Environment: BACKUP_DIR, BACKUP_UPLOAD_URL, STATE_FILE, NODE_KEY_FILE.
 """
 
 import base64
+import contextlib
 import hashlib
 import http.client
 import json
@@ -44,6 +48,7 @@ LOST_SECONDS = 3600  # how long a file lost before its upload stays an error: md
 MANY_FILES = 100_000
 MAX_FILES = 250_000
 HTTP_TIMEOUT_SECONDS = 60
+STATE_FORMAT = 1  # merod removes nothing for a number it does not know
 MAX_ANSWER_BYTES = 65536
 BUCKET_HOST = "storage.googleapis.com"
 # 64 fixed bytes first, as in TLS 1.3, so no TLS handshake can pass as a request.
@@ -245,13 +250,16 @@ class Uploader:
         try:
             with open(state_file, encoding="utf-8") as file:
                 state = json.load(file)
-            if state["url"] != mdma.url:
-                raise ValueError("another mdma")
+            if (state["format"], state["url"]) != (STATE_FORMAT, mdma.url):
+                raise ValueError("another format or mdma")
             self.done, self.inflight, self.bucket = state["done"], state["inflight"], state["bucket"]
         except (OSError, ValueError, KeyError, TypeError):
             # Safe to lose: every file still there is uploaded once more.
             log("no upload state for this mdma; starting from none")
             self.done, self.inflight, self.bucket = {}, None, None
+            # Now, not with the first save: merod must not go by it meanwhile.
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(state_file)
         self.present, self.unreadable, self.skipped = {}, set(), set()
         self.expected = set()  # not uploaded when last seen: must still be there
         self.lost_at = None
@@ -260,7 +268,13 @@ class Uploader:
 
     def save(self):
         temporary = f"{self.state_file}.tmp"
-        state = {"url": self.mdma.url, "bucket": self.bucket, "done": self.done, "inflight": self.inflight}
+        state = {
+            "format": STATE_FORMAT,
+            "url": self.mdma.url,
+            "bucket": self.bucket,
+            "done": self.done,
+            "inflight": self.inflight,
+        }
         try:
             with open(temporary, "w", encoding="utf-8") as file:
                 json.dump(state, file, separators=(",", ":"))
@@ -289,9 +303,9 @@ class Uploader:
                 waiting[path] = self.done[path][2] + REFRESH_SECONDS
         return waiting
 
-    def pending_since(self, now):
-        waiting = self.due(now)
-        return max(0, min(int(now), *waiting.values())) if waiting else None
+    def pending_since(self, now, leaving):
+        waiting = [since for path, since in self.due(now).items() if leaving.get(path) != self.present[path]]
+        return max(0, min(int(now), *waiting)) if waiting else None
 
     def disk_free_percent(self):
         """Of the backup disk, by space or by number of files, whichever is less."""
@@ -302,16 +316,22 @@ class Uploader:
         shares = ((disk.f_bavail, disk.f_blocks), (disk.f_favail, disk.f_files))
         return min((100 * free // total for free, total in shares if total), default=0)
 
-    def tell(self, error, uploaded=None):
-        """Report how it stands. Whether mdma confirms `uploaded`."""
+    def tell(self, error, uploaded=None, leaving=None):
+        """Report how it stands. Whether mdma confirms `uploaded`, whose files `leaving` do not count as waiting."""
         confirmed, bucket = self.mdma.report(
-            self.pending_since(time.time()), error, self.disk_free_percent(), uploaded
+            self.pending_since(time.time(), leaving or {}), error, self.disk_free_percent(), uploaded
         )
         self.told, self.told_at = True, time.monotonic()
         if bucket != self.bucket:
+            before = self.bucket, self.done
             if self.done:
                 log("mdma uses another bucket; uploading everything to it")
             self.bucket, self.done = bucket, {}
+            try:
+                self.save()  # merod must not go by what another bucket holds
+            except Failed:
+                self.bucket, self.done = before
+                raise
         return confirmed
 
     def next_batch(self, waiting):
@@ -346,24 +366,21 @@ class Uploader:
 
     def settle(self):
         """Whether the object last sent is in the bucket, as mdma sees it; its files are then done."""
-        sent, before = self.inflight, self.done
-        files = {path: [*seen, sent["at"]] for path, seen in sent["files"].items()}
-        self.done = before | files  # what the report says is waiting leaves them out
-        bucket = self.bucket
+        sent, files = self.inflight, self.inflight["files"]
         try:
-            confirmed = self.tell(self.error or self.last_error, {k: sent[k] for k in ("object", "md5", "size")})
+            confirmed = self.tell(
+                self.error or self.last_error, {k: sent[k] for k in ("object", "md5", "size")}, files
+            )
         except Failed as failure:
-            self.done = before
             # Not this node's object, or not one at all, to this mdma: it never will be.
             if getattr(failure, "status", None) not in (403, 422):
                 raise
             confirmed = False
         if confirmed:
-            self.done = (before if self.bucket == bucket else {}) | files
-        elif self.bucket == bucket:
-            self.done = before
+            self.done = self.done | {path: [*seen, sent["at"]] for path, seen in files.items()}
         self.inflight = None
-        if not confirmed and any(self.gone(path) for path in files):
+        # merod may remove a file once an earlier upload of it was confirmed.
+        if any(self.gone(path) and self.done.get(path, [])[:2] != seen for path, seen in files.items()):
             self.lost()
         self.save()
         return confirmed

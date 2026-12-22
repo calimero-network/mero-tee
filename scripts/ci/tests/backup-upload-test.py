@@ -32,6 +32,7 @@ spec.loader.exec_module(m)
 m.log = lambda _: None
 
 WEEK = m.REFRESH_SECONDS
+EXAMPLE = Path(__file__).parent / "fixtures/backup-upload-state.json"  # core's tests hold a copy
 
 
 class Cloud:
@@ -279,6 +280,18 @@ class WhatLeaves(Case):
         self.put("a")
         up = self.uploader()
         self.run_pass(up)
+        (self.root / "a").unlink()
+        self.assertIsNone(self.run_pass(up))
+
+    def test_a_file_core_removed_during_its_weekly_copy_is_no_error(self):
+        self.put("a")
+        up = self.uploader()
+        self.run_pass(up)
+        up.done["a"][2] -= WEEK
+        self.cloud.fail["put"] = 503
+        self.assertEqual(self.run_pass(up), "bucket-refused")
+        self.assertEqual(list(up.inflight["files"]), ["a"])
+        self.cloud.fail.clear()
         (self.root / "a").unlink()
         self.assertIsNone(self.run_pass(up))
 
@@ -681,6 +694,77 @@ class AnotherDestination(Case):
     def test_the_signed_prefix_is_the_one_mdma_uses(self):
         # mdma's tests/test_node_backups.py pins the same digest.
         self.assertEqual(hashlib.sha256(m.SIGNED_PREFIX).hexdigest(), "73bdf28abde12ca044d5f762f84b77da28eba7319fb17e8c67e5cb33e623697f")
+
+
+class WhatCoreReads(Case):
+    """merod removes a local backup only when the state file lists it as uploaded."""
+
+    def saved(self):
+        return json.loads((self.home / "state.json").read_text())
+
+    def test_the_example_is_what_the_helper_writes(self):
+        example = json.loads(EXAMPLE.read_text())
+        for path, (size, mtime_ns, _) in example["done"].items():
+            file = self.put(path, bytes(size))
+            os.utime(file, ns=(mtime_ns, mtime_ns))
+        self.cloud.bucket = example["bucket"]
+        self.assertIsNone(self.run_pass(self.uploader(example["url"])))
+        saved = self.saved()
+        for path, entry in saved["done"].items():
+            self.assertAlmostEqual(entry[2], time.time(), delta=60)
+            entry[2] = example["done"][path][2]
+        self.assertEqual(saved, {**example, "inflight": None})
+        (self.home / "state.json").write_text(json.dumps(example))
+        up = self.uploader(example["url"])
+        up.save()
+        self.assertEqual(self.saved(), example)
+
+    def test_nothing_is_listed_before_mdma_confirms_it(self):
+        """Also not in a save while mdma is asked, which a report during an upload could make."""
+        self.put("a")
+        up, report, listed = self.uploader(), m.Mdma.report, []
+
+        def asked(mdma, *said):
+            up.save()
+            listed.append(self.saved()["done"])
+            return report(mdma, *said)
+
+        with mock.patch.object(m.Mdma, "report", asked):
+            self.assertIsNone(self.run_pass(up))
+        self.assertEqual(listed, [{}])
+        self.assertEqual(list(self.saved()["done"]), ["a"])
+
+    def test_another_bucket_empties_the_list_before_anything_reaches_it(self):
+        self.put("a")
+        up = self.uploader()
+        self.run_pass(up)
+        self.cloud.bucket = "new"
+        self.cloud.fail["uploads"] = 503
+        self.put("b")
+        self.run_pass(up)
+        self.assertEqual((self.saved()["bucket"], self.saved()["done"]), ("new", {}))
+
+    def test_a_new_bucket_that_cannot_be_noted_is_noted_later(self):
+        self.put("a")
+        up = self.uploader()
+        self.run_pass(up)
+        self.cloud.bucket, up.state_file = "new", str(self.home / "missing/state.json")
+        self.cloud.fail["uploads"] = 503
+        up.last_error = "x"
+        self.run_pass(up)
+        self.assertEqual((up.bucket, list(up.done)), ("bucket", ["a"]))
+        up.state_file, up.last_error = str(self.home / "state.json"), "x"
+        self.run_pass(up)
+        self.assertEqual((self.saved()["bucket"], self.saved()["done"]), ("new", {}))
+
+    def test_another_mdma_or_format_removes_the_list_at_once(self):
+        self.put("a")
+        for change in ({"url": "https://old.example.test"}, {"format": 2}, {"format": None}):
+            with self.subTest(change):
+                self.run_pass()
+                (self.home / "state.json").write_text(json.dumps({**self.saved(), **change}))
+                self.assertEqual(self.uploader().done, {})
+                self.assertFalse((self.home / "state.json").exists())
 
 
 class Killed(Case):
