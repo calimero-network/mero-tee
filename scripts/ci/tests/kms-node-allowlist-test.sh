@@ -119,6 +119,8 @@ report accepted "$(legacy_policy "[\"${HEX}\"]" null)" "a release with one MRTD 
 report "${HEX}:${HEX}" "$(jq -r '.allowed_firmware[] | .mrtd + ":" + .rtmr0' "${TMP}/legacy-out.json")" "its MRTD and RTMR0 become the pair"
 report refused "$(legacy_policy "[\"${HEX}\", \"${HEX2}\"]" null)" "a release with two MRTDs and no pairs"
 report refused "$(legacy_policy "[\"${HEX}\"]" '[]')" "an empty pair list is not replaced by the MRTD and RTMR0"
+jq '.profiles["locked-read-only"].allowed_firmware = null' "${TMP}/legacy.json" > "${TMP}/null.json"
+report refused "$(bash "${EXTRACT}" "${TMP}/null.json" locked-read-only "${TMP}/null-out.json" >/dev/null 2>&1 && echo accepted || echo refused)" "a null pair list is not replaced by the MRTD and RTMR0"
 
 # A retired pair is not baked into the image, and a list of only retired pairs is refused.
 cp -R "${REPO_ROOT}/scripts/release" "${TMP}/release"

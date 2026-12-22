@@ -18,6 +18,13 @@ def unretired($retired):
   then ($retired[0] | pairs_lowered) as $r | map(select(([.] | pairs_lowered) - $r != []))
   else error("retired-firmware-pairs.json is not a list of firmware pairs") end;
 
+# A node profile's pairs. A release from before pairs has one MRTD and one RTMR0, which are its pair.
+def node_profile_pairs:
+  if has("allowed_firmware") then .allowed_firmware
+  elif (.allowed_mrtd | length) == 1 and (.allowed_rtmr0 | length) == 1
+  then [{mrtd: .allowed_mrtd[0], rtmr0: .allowed_rtmr0[0]}]
+  else null end;
+
 def distinct_in_order: reduce .[] as $v ([]; if index([$v]) then . else . + [$v] end);
 
 # The legacy per-register list a pair list implies: its values, once each, in pair order.

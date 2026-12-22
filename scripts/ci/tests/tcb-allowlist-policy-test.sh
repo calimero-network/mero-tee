@@ -86,7 +86,12 @@ assemble "no carried pairs" accepted "${UP}" "${UP}" "echo '[]' > probe-artifact
 report 1 "$(jq '.policy.kms_allowed_firmware | length' "${TMP}/no_carried_pairs/release-assets/kms-attestation-policy.debug.json")" "no carried pairs leaves the fresh pair"
 assemble "a missing carried-pairs file" refused "${UP}" "${UP}" "rm probe-artifacts/kms-probe-${VERSION}-debug/peer-allowed-firmware.json"
 assemble "a malformed carried pair" refused "${UP}" "${UP}" "echo '[{\"mrtd\": \"abc\", \"rtmr0\": \"abc\"}]' > probe-artifacts/kms-probe-${VERSION}-debug/peer-allowed-firmware.json"
-assemble "a node release without pairs" refused "${UP}" "${UP}" "jq 'del(.profiles[\"debug\"].allowed_firmware)' node-policy/published-mrtds.json > n.json && mv n.json node-policy/published-mrtds.json"
+# A node release from before pairs has one MRTD and one RTMR0, as extract-node-allowlist.sh reads it.
+node_edit() { printf "jq '%s' node-policy/published-mrtds.json > n.json && mv n.json node-policy/published-mrtds.json" "$1"; }
+assemble "a node release without pairs" accepted "${UP}" "${UP}" "$(node_edit 'del(.profiles["debug"].allowed_firmware)')"
+report "$(hex 7)/$(hex 7)" "$(jq -r '.policy.node_allowed_firmware | map(.mrtd + "/" + .rtmr0) | join(" ")' "${TMP}/a_node_release_without_pairs/release-assets/kms-attestation-policy.debug.json")" "its MRTD and RTMR0 become the pair"
+assemble "a node release without pairs and two MRTDs" refused "${UP}" "${UP}" "$(node_edit '.profiles["debug"] |= (del(.allowed_firmware) | .allowed_mrtd += ["0"])')"
+assemble "a node release with a null pair list" refused "${UP}" "${UP}" "$(node_edit '.profiles["debug"].allowed_firmware = null')"
 assemble "a node release with a duplicate pair" refused "${UP}" "${UP}" "jq '.profiles[\"debug\"].allowed_firmware += .profiles[\"debug\"].allowed_firmware' node-policy/published-mrtds.json > n.json && mv n.json node-policy/published-mrtds.json"
 
 # Retired pairs, from a copy of the scripts beside its own deny list.

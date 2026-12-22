@@ -59,7 +59,7 @@ for profile in "${profiles[@]}"; do
     "${dir}/image.json" >/dev/null \
     || fail "${dir}/image.json is not the release image merotee-kms-${profile}-${version//./-} in family merotee-kms-${profile}"
   [[ -f "${dir}/peer-allowed-firmware.json" ]] || fail "Carried KMS firmware pairs not found at ${dir}/peer-allowed-firmware.json"
-  jq -e -L "${rules_dir}" --arg p "${profile}" 'include "firmware-pairs"; .profiles[$p].allowed_firmware | firmware_pairs_ok' "${node_policy_file}" >/dev/null \
+  jq -e -L "${rules_dir}" --arg p "${profile}" 'include "firmware-pairs"; .profiles[$p] | node_profile_pairs | firmware_pairs_ok' "${node_policy_file}" >/dev/null \
     || fail "${node_tag} has no well-formed ${profile} node allowed_firmware"
   for key in allowed_tcb_statuses "${metrics[@]/#/allowed_}"; do
     jq -e --arg k "${key}" '.policy[$k] | type == "array" and length > 0' "${dir}/kms-measurements.json" >/dev/null \
@@ -130,7 +130,7 @@ for profile in "${profiles[@]}"; do
     ($kms[0].policy) as $k
     | ($node[0].profiles[$profile]) as $n
     | (([{mrtd: $k.allowed_mrtd[0], rtmr0: $k.allowed_rtmr0[0]}] + $peers[0] | pairs_lowered | distinct_in_order) | firmware_pairs_lower) as $kp
-    | ($n.allowed_firmware | firmware_pairs_lower | unretired($retired) | firmware_pairs_lower) as $np
+    | ($n | node_profile_pairs | firmware_pairs_lower | unretired($retired) | firmware_pairs_lower) as $np
     | if tcb_list_ok($k.allowed_tcb_statuses) and tcb_list_ok($n.allowed_tcb_statuses) then . else error("a TCB status list is neither uptodate nor uptodate and outofdate") end
     | {
       schema_version: 1,
