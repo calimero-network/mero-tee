@@ -26,7 +26,8 @@ Every node, production and staging, holds a publicly trusted certificate, so the
 2. Quote sent to ITA for verification
 3. Nonce binding and JWT verification
 4. MRTD/RTMR0-3 compared with the release policy: `kms-attestation-policy.<profile>.json`
-   (KMS allowlists) or `published-mrtds.json` (nodes)
+   (KMS allowlists) or `published-mrtds.json` (nodes). Where the policy lists firmware pairs
+   (`allowed_firmware`, `kms_allowed_firmware`), MRTD and RTMR0 must be one listed pair
 5. Node only, **Keys from a verified KMS**: a merod 1.0 node reports what it verified of the
    mero-kms replica it took each key from (its storage key, and its data disk's when the image
    recorded it): the KMS's MRTD and RTMR0-3, TCB status, the signed mero-kms release and profile

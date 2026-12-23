@@ -63,7 +63,7 @@ derive every node key of that release. The design makes sure nobody does
 | Property | How |
 | --- | --- |
 | **The root is born inside a TD** | The bootstrap replica (`kms-bootstrap=true`) generates it at boot, in RAM. A replica without `kms-bootstrap` never generates one, so a partition cannot split the cluster into two roots. |
-| **It never leaves a TD except to an identical TD** | A replica gives the root only to a joiner whose quote carries **exactly its own** MRTD and RTMR0–3 ("same as me"), is not a debug TD, and has an allowed TCB status. The joiner checks the giver the same way before accepting it. There is no allowlist, config or owner that could admit different code. |
+| **It never leaves a TD except to the same image** | A replica gives the root only to a joiner whose quote carries **exactly its own** MRTD and RTMR0–3 ("same as me"), or exactly its own RTMR1–3 on a firmware `(MRTD, RTMR0)` pair listed in the image's baked `PEER_ALLOWED_FIRMWARE`, is not a debug TD, and has an allowed TCB status. The joiner checks the giver the same way before accepting it. The firmware list is part of the measured image, and RTMR1–3 (kernel, command line, role) must still match, so no config or owner can admit different code. |
 | **It is never written** | Read-only dm-verity root, `/tmp` and `/var` on tmpfs, no swap, no core dumps, volatile journal. There is no backup. |
 | **The code that holds it cannot be changed** | The image is frozen and sealed behind dm-verity; changing anything (including the node allowlist) makes a different image, with different measurements, that the cluster refuses. A bug is fixed by the next release, never patched in place. |
 | **No shell** | The KMS image carries the node image's `locked-read-only` lockdown. |
@@ -167,7 +167,7 @@ being baked into the key-derivation path.
 | Threat | Mitigation |
 | --- | --- |
 | **Rogue KMS** | A fake KMS cannot produce a valid quote with the expected KMS measurements; Plane 1 verification via `/attest` rejects it. |
-| **Modified KMS obtaining the root** | A replica gives the root only to a TD with exactly its own MRTD and RTMR0–3; dm-verity makes an offline edit of the image a read error rather than different code. |
+| **Modified KMS obtaining the root** | A replica gives the root only to a TD with exactly its own RTMR1–3, on its own or a listed firmware `(MRTD, RTMR0)` pair; dm-verity makes an offline edit of the image a read error rather than different code. |
 | **Debug TD holding the root** | Refused in the join whatever it measures as, and a replica refuses to start in one. |
 | **Debug KMS sharing the locked KMS's root** | Each profile is a different image, so the locked cluster refuses a debug replica's join. |
 | **Genuine cluster with a different root** | Leaks nothing (the root exists only inside genuine TDs), but nodes pointed at it would lose their data when it stops. The KMS URL comes from metadata, so this is an availability risk, not a confidentiality one. |

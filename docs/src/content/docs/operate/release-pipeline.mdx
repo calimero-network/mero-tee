@@ -76,12 +76,14 @@ A run that never started (`startup_failure`) cannot be re-run: land a commit on 
    with mkosi (`ROLE=kms`, `scripts/release/mkosi/build-image.sh`), from
    `mero-tee/playbook-kms.yml`'s roles: the binary, the profile's node
    allowlist from `published-mrtds.json` baked into `/etc/mero-kms/kms.env`
-   (`extract-node-allowlist.sh` takes only 96-hex measurements and known TCB
-   statuses, so no value can add a line or an entry to `kms.env`),
+   (`extract-node-allowlist.sh` takes only 96-hex measurements, firmware pairs and
+   known TCB statuses, so no value can add a line or an entry to `kms.env`),
    the same lockdown as the node image, and an EROFS root behind dm-verity. The
    allowlist is part of the image and so of its measurements. The image is
    `merotee-kms-<profile>-<version>` in family `merotee-kms-<profile>`, the
    names mdma looks up, and the release keeps it.
+   The image also bakes `PEER_ALLOWED_FIRMWARE`: the KMS firmware pairs carried
+   from earlier KMS releases (see [Firmware pairs](#firmware-pairs)).
 
    Then **measure it** (`run-cluster-probe.sh`): boot it as a two-replica cluster
    on real TDX VMs (the same check as a
@@ -121,9 +123,10 @@ A run that never started (`startup_failure`) cannot be re-run: land a commit on 
    stale host and would have rejected every patched one, so the fleet would have
    broken on being updated.
 
-   The post-release E2E enforces the same distinction: MRTD/RTMR must match the
-   release policy *exactly*, while the probe's TCB status need only be **accepted
-   by** it. Asserting equality there was the third place that treated an
+   The post-release E2E enforces the same distinction: RTMR1–2 must match the
+   release policy *exactly*, the probe's MRTD and RTMR0 must be one of the
+   release's `allowed_firmware` pairs, and the probe's TCB status need only be
+   **accepted by** it. Asserting equality there was the third place that treated an
    observation as the spec, and it would have rejected any corrected policy.
    :::
 
@@ -144,8 +147,9 @@ Uploaded to the `mero-kms-v<version>` release, each trust asset with `.sig`,
 
 - `kms-attestation-policy.<profile>.json` (one per profile) and the profile-less
   `kms-attestation-policy.json` (the `locked-read-only` one, which merod fetches by
-  default). It pins the KMS by `kms_allowed_mrtd`, `kms_allowed_rtmr0..3` and
+  default). It pins the KMS by `kms_allowed_firmware`, `kms_allowed_rtmr1..3` and
   `kms_allowed_tcb_statuses`, and its `merod_config_path` is `tee.kms.attestation`.
+  The legacy `kms_allowed_mrtd` and `kms_allowed_rtmr0` lists stay, derived from the pairs.
 - `kms-compatibility-map.json` — the KMS release → node release, the per-profile
   images, policy URLs and hashes.
 - `kms-release-manifest.json`, `kms-checksums.txt` (SHA-256 of the binary
@@ -289,7 +293,8 @@ tagged at the default branch's tip when the upload ran instead, which is a later
 commit if master moved during the build (`mero-tee-v2.3.78` is on `8612ba4`, its
 image was built from `08f6344`); trust `commit_sha` for those.
 
-- `published-mrtds.json` — expected MRTD/RTMR0–3 for each profile. A namespace
+- `published-mrtds.json`: expected MRTD/RTMR0–3 for each profile, with the
+  profile's `allowed_firmware` pairs (see [Firmware pairs](#firmware-pairs)). A namespace
   whose TEE policy trusts signed releases has its admitters download this file
   and its `.bundle.json` and verify the signature against the `Release mero-tee`
   workflow identity before comparing a joining TEE's quote with it.
@@ -312,6 +317,63 @@ together form each profile's published attestation policy. A node
 image built for the `debug` family cannot obtain keys from a `locked-read-only`
 KMS because their RTMR3 profile measurements differ.
 </Aside>
+
+## Firmware pairs
+
+MRTD and RTMR0 come from the firmware, and RTMR0 also from the VM configuration, not from our image.
+Google rolls new firmware out region by region, so a policy with one MRTD and one RTMR0 would stop admitting VMs in regions still on the other firmware.
+Listing the two registers separately would admit an MRTD and an RTMR0 from different firmware.
+So a release lists explicit **pairs**, `{"mrtd": "<96 hex>", "rtmr0": "<96 hex>"}`, and a quote is admitted only when its MRTD and RTMR0 are one listed pair.
+Pairs are per VM type, because node VMs and KMS VMs measure different RTMR0 on the same firmware.
+
+Where they are published:
+
+- `published-mrtds.json`, per profile: `allowed_firmware`.
+- `kms-attestation-policy[.<profile>].json`, under `.policy`: `node_allowed_firmware` and `kms_allowed_firmware`.
+- The legacy `*_allowed_mrtd` and `*_allowed_rtmr0` lists stay, set to the unique values of the pairs in pair order, so readers deployed before pairs keep working.
+  Those readers check MRTD and RTMR0 separately, so they admit any mix of a listed MRTD and a listed RTMR0, including one that is no listed pair.
+- Each list holds 1 to 32 distinct pairs of 96 hex characters.
+  Every release script that reads one checks this (`scripts/release/firmware-pairs.jq`).
+
+How a release gets its list:
+
+- The release's own probe measures the **fresh** pair, which comes first.
+- `scripts/release/collect-firmware-pairs.sh` then walks the earlier releases of the same asset, newest first.
+  It downloads each asset and verifies its cosign bundle against the same pinned identity merod uses (`release-node-image-gcp.yaml` or `release-kms.yaml` on `master`).
+- A release from before pairs contributes its `allowed_mrtd` and `allowed_rtmr0` (or the `kms_`/`node_` equivalents) as one pair.
+  Each of those lists must hold exactly one value.
+- Pairs are added in order and duplicates dropped.
+  A node or KMS list holds **4 distinct pairs** at most: the fresh one and 3 earlier ones.
+  The walk stops once it has them, or after 20 releases.
+  A pair stays listed for as long as releases keep carrying it: it leaves only when four newer ones displace it, or when it is [retired](/operate/runbooks/#retire-a-firmware-pair).
+- Pre-releases are walked too and drafts are not: every release starts as a pre-release, and firmware that is live may be listed only by one.
+  Add a pair from a bad candidate to `scripts/release/retired-firmware-pairs.json` to drop it.
+- Pairs in `scripts/release/retired-firmware-pairs.json` are never carried or baked, and a release whose probe measures one fails.
+- The node release does this in `assemble-published-mrtd-payload.sh`, per profile.
+- The KMS release takes `node_allowed_firmware` from the node release's `allowed_firmware` for the profile.
+  `kms_allowed_firmware` is the KMS probe's fresh pair, then the pairs carried from earlier KMS releases.
+- The KMS image is built before its fresh pair is measured, so it bakes only the carried pairs as `PEER_ALLOWED_FIRMWARE`.
+  A joining replica must have the same five measurements as the bootstrap, or the same RTMR1–3 and a pair in that list.
+  Up to three pairs carry over, and the published list is the fresh pair followed by all of them, so it holds every baked pair and can have four.
+  Both sides of a join check each other, so two replicas on different firmware join only if each one's image lists the other's pair.
+- A firmware first seen by a release is published in that release's policy but is not in that image's `PEER_ALLOWED_FIRMWARE`.
+  On that release, KMS replicas on it can never join replicas on older firmware, in either direction; only the images of the next release can list it.
+- Firmware that no release has measured is refused until a release measures it.
+
+The carry fails closed.
+A release that has the asset but no bundle, whose bundle does not verify, or that lists a malformed pair stops the release run.
+It never skips a release it cannot verify, because a pair nobody signed would widen what merod and the KMS admit.
+
+To dry-run the carry against the real releases, give `gh` a login and run the script with an empty fresh list:
+
+```bash
+echo '[]' > /tmp/no-pairs.json
+scripts/release/collect-firmware-pairs.sh --fresh /tmp/no-pairs.json \
+  --tag-prefix mero-tee-v --asset published-mrtds.json --workflow release-node-image-gcp.yaml \
+  --pairs '.profiles["locked-read-only"].allowed_firmware' \
+  --legacy-mrtd '.profiles["locked-read-only"].allowed_mrtd' \
+  --legacy-rtmr0 '.profiles["locked-read-only"].allowed_rtmr0'
+```
 
 ## Candidates and promotion
 
@@ -404,6 +466,7 @@ GH_TOKEN=<release token> GITHUB_REPOSITORY=calimero-network/mero-tee \
 | `ci-kms.yaml` | PR / push (KMS paths) | `cargo fmt` + `clippy -D warnings` + tests on `mero-kms`. |
 | `security-audit.yaml` | Weekly (Mon 04:00) / PR | `cargo audit` against the advisory database. |
 | `release-auditor.yaml` | Weekly (Mon 03:30) / dispatch | Re-verifies recent releases' assets and cosign signatures. |
+| `release-log.yaml` | Daily (05:17) / after every Release mero-tee or Release mero-kms run / dispatch | Copies each node and KMS release's signed files to the `release-records` branch, and checks that [nothing signed has disappeared](/build/verify-a-release/#check-that-nothing-disappeared). |
 | `post-release-mero-tee-node-e2e.yaml` | `workflow_run` after a successful Release mero-tee run on `master` of this repository (push or dispatch) | Boots fresh TDX VMs and checks their measurement candidates are covered by `published-mrtds.json` — without waiting on the KMS. |
 
 ### When a post-release probe fails

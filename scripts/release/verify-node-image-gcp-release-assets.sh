@@ -234,10 +234,11 @@ for required in \
   fi
 done
 
-jq -e -L "$(dirname "${BASH_SOURCE[0]}")" --arg tag "${logical_tag}" 'include "tcb-policy";
+jq -e -L "$(dirname "${BASH_SOURCE[0]}")" --arg tag "${logical_tag}" 'include "tcb-policy"; include "firmware-pairs";
   ((.role // "node") == "node") and
   .tag == $tag and
   all(.profiles[]; tcb_list_ok(.allowed_tcb_statuses)) and
+  all(.profiles[]; node_profile_firmware_ok) and
 
   (.profiles.debug.mrtd | type == "string" and test("^[A-Fa-f0-9]{96}$")) and
   (.profiles["debug-read-only"].mrtd | type == "string" and test("^[A-Fa-f0-9]{96}$")) and
@@ -282,7 +283,7 @@ jq -e --arg tag "${logical_tag}" '
   ((has("merod") | not) or ((.merod.version | type == "string" and length > 0) and (.merod.sha256 | type == "string" and test("^[0-9a-f]{64}$"))))
 ' "${tmp_dir}/release-provenance.json" >/dev/null
 
-cert_identity_regex="${COSIGN_CERTIFICATE_IDENTITY_REGEXP:-^https://github.com/${repo}/.github/workflows/release-node-image-gcp.yaml@refs/heads/master$}"
+cert_identity_regex="${COSIGN_CERTIFICATE_IDENTITY_REGEXP:-^https://github\.com/${repo//./\\.}/\.github/workflows/release-node-image-gcp\.yaml@refs/heads/master$}"
 cert_oidc_issuer="${COSIGN_CERTIFICATE_OIDC_ISSUER:-https://token.actions.githubusercontent.com}"
 
 for asset in "${signed_assets[@]}"; do

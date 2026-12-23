@@ -53,6 +53,11 @@ impl<'de> serde::Deserialize<'de> for HexMeasurement {
     }
 }
 
+/// An `(MRTD, RTMR0)` pair measured together from one firmware. The two are
+/// only ever matched as a pair: listing them separately would admit an MRTD
+/// and an RTMR0 that no firmware produces together.
+pub type FirmwarePair = (HexMeasurement, HexMeasurement);
+
 /// Whether a quote's hex `tdattributes` marks a debug TD (`TDATTRIBUTES.DEBUG`,
 /// bit 0 of the little-endian field). A debug TD reports the same measurements
 /// as the TD it came from, but its host can read its memory. Anything that is not

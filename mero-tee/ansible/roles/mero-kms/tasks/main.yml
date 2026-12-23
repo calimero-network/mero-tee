@@ -20,8 +20,7 @@
     fail_msg: "The node allowlist has no {{ item }}; a KMS with an empty list would serve nobody or everybody."
   loop:
     - allowed_tcb_statuses
-    - allowed_mrtd
-    - allowed_rtmr0
+    - allowed_firmware
     - allowed_rtmr1
     - allowed_rtmr2
     - allowed_rtmr3
@@ -41,8 +40,6 @@
     fail_msg: "The node allowlist's {{ item.field }} holds a value that is not {{ item.shape }}."
   loop:
     - { field: allowed_tcb_statuses, pattern: '[A-Za-z]{1,64}\Z', shape: 'a TCB status name' }
-    - { field: allowed_mrtd, pattern: '[0-9A-Fa-f]{96}\Z', shape: '96 hex characters' }
-    - { field: allowed_rtmr0, pattern: '[0-9A-Fa-f]{96}\Z', shape: '96 hex characters' }
     - { field: allowed_rtmr1, pattern: '[0-9A-Fa-f]{96}\Z', shape: '96 hex characters' }
     - { field: allowed_rtmr2, pattern: '[0-9A-Fa-f]{96}\Z', shape: '96 hex characters' }
     - { field: allowed_rtmr3, pattern: '[0-9A-Fa-f]{96}\Z', shape: '96 hex characters' }
@@ -68,8 +65,7 @@
     fail_msg: "The agent allowlist has no {{ item }}; a KMS with an empty list would serve nobody or everybody."
   loop:
     - allowed_tcb_statuses
-    - allowed_mrtd
-    - allowed_rtmr0
+    - allowed_firmware
     - allowed_rtmr1
     - allowed_rtmr2
     - allowed_rtmr3
@@ -85,8 +81,6 @@
     fail_msg: "The agent allowlist's {{ item.field }} holds a value that is not {{ item.shape }}."
   loop:
     - { field: allowed_tcb_statuses, pattern: '[A-Za-z]{1,64}\Z', shape: 'a TCB status name' }
-    - { field: allowed_mrtd, pattern: '[0-9A-Fa-f]{96}\Z', shape: '96 hex characters' }
-    - { field: allowed_rtmr0, pattern: '[0-9A-Fa-f]{96}\Z', shape: '96 hex characters' }
     - { field: allowed_rtmr1, pattern: '[0-9A-Fa-f]{96}\Z', shape: '96 hex characters' }
     - { field: allowed_rtmr2, pattern: '[0-9A-Fa-f]{96}\Z', shape: '96 hex characters' }
     - { field: allowed_rtmr3, pattern: '[0-9A-Fa-f]{96}\Z', shape: '96 hex characters' }
@@ -100,6 +94,34 @@
       - (kms_agent_policy.allowed_tcb_statuses | map('lower') | sort) == (kms_node_policy.allowed_tcb_statuses | map('lower') | sort)
     fail_msg: "The agent and node allowlists list different allowed_tcb_statuses; mero-kms applies one list to both."
   when: kms_agent_policy_file | length > 0
+
+# Firmware pairs are written into kms.env as `mrtd:rtmr0,mrtd:rtmr0` (ALLOWED_FIRMWARE,
+# AGENT_ALLOWED_FIRMWARE, PEER_ALLOWED_FIRMWARE), so each must be exactly two
+# 96-hex values: a colon, comma or newline in one would add a pair nobody measured.
+# scripts/release/kms/extract-node-allowlist.sh checks the same at release time.
+# The peer list holds the carried KMS pairs and may be empty.
+- name: Read the carried KMS firmware pairs a peer replica may have
+  set_fact:
+    kms_peer_firmware: "{{ (lookup('file', kms_peer_firmware_file) | from_json) if kms_peer_firmware_file | length > 0 else [] }}"
+
+- name: Collect the firmware pair lists kms.env carries
+  set_fact:
+    kms_firmware_lists: >-
+      {{ [{'label': 'node allowlist', 'pairs': kms_node_policy.allowed_firmware, 'min': 1}]
+         + ([{'label': 'agent allowlist', 'pairs': kms_agent_policy.allowed_firmware, 'min': 1}] if kms_agent_policy_file | length > 0 else [])
+         + ([{'label': 'carried KMS pairs', 'pairs': kms_peer_firmware, 'min': 0}] if kms_peer_firmware | length > 0 else []) }}
+
+- name: Refuse a firmware pair list kms.env could not carry intact
+  assert:
+    that:
+      - item.pairs is sequence and item.pairs is not string
+      - item.pairs | length >= item.min and item.pairs | length <= 32
+      - item.pairs | select('mapping') | list | length == item.pairs | length
+      - item.pairs | map(attribute='mrtd') | reject('match', '[0-9A-Fa-f]{96}\Z') | list | length == 0
+      - item.pairs | map(attribute='rtmr0') | reject('match', '[0-9A-Fa-f]{96}\Z') | list | length == 0
+      - item.pairs | map('tojson') | map('lower') | unique | list | length == item.pairs | length
+    fail_msg: "The {{ item.label }} holds a firmware pair list that is not 1 to 32 distinct {mrtd, rtmr0} pairs of 96 hex characters each."
+  loop: "{{ kms_firmware_lists }}"
 
 # tdx_guest provides both the RTMR3 extend interface and configfs-tsm quotes.
 - name: Install linux-modules-extra for tdx_guest

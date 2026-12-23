@@ -8,7 +8,8 @@
 # OUTPUT_DIR/merotee-<role>.{raw,efi,manifest,rendered.json}.
 #
 # The role's inputs are environment variables:
-#   kms:   MERO_KMS_BINARY, KMS_NODE_POLICY_FILE, optional KMS_AGENT_POLICY_FILE
+#   kms:   MERO_KMS_BINARY, KMS_NODE_POLICY_FILE, optional KMS_AGENT_POLICY_FILE and
+#          KMS_PEER_FIRMWARE_FILE
 #   inference: MERO_INFERENCE_GATE_BINARY; vLLM comes from
 #          mero-tee/inference/requirements.lock (scripts/inference/install-runtime.sh,
 #          which needs uv)
@@ -75,6 +76,7 @@ input() {
 mero_kms_binary="$(input MERO_KMS_BINARY "${MERO_KMS_BINARY:-}")"
 kms_node_policy_file="$(input KMS_NODE_POLICY_FILE "${KMS_NODE_POLICY_FILE:-}")"
 kms_agent_policy_file="$(input KMS_AGENT_POLICY_FILE "${KMS_AGENT_POLICY_FILE:-}")"
+kms_peer_firmware_file="$(input KMS_PEER_FIRMWARE_FILE "${KMS_PEER_FIRMWARE_FILE:-}")"
 mero_inference_gate_binary="$(input MERO_INFERENCE_GATE_BINARY "${MERO_INFERENCE_GATE_BINARY:-}")"
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
@@ -97,6 +99,7 @@ python3 "${repo}/scripts/image/render_role_tree.py" "${here}/../${playbook}" \
   -e "mero_kms_binary=${mero_kms_binary}" \
   -e "kms_node_policy_file=${kms_node_policy_file}" \
   -e "kms_agent_policy_file=${kms_agent_policy_file}" \
+  -e "kms_peer_firmware_file=${kms_peer_firmware_file}" \
   -e "mero_inference_gate_binary=${mero_inference_gate_binary}"
 
 # No empty directories in the image, except one a role makes on purpose

@@ -1,0 +1,48 @@
+{
+  "repository": "calimero-network/mero-tee",
+  "branch": "master",
+  "releaseGraceHours": 24,
+  "series": [
+    {
+      "name": "node image",
+      "workflow": "release-node-image-gcp.yaml",
+      "signStep": "Sign release assets with Sigstore keyless",
+      "tagPrefix": "mero-tee-v",
+      "asset": "published-mrtds.json",
+      "records": [
+        "published-mrtds.json",
+        "release-provenance.json"
+      ],
+      "firstRun": 229
+    },
+    {
+      "name": "KMS",
+      "workflow": "release-kms.yaml",
+      "signStep": "Sign release assets with Sigstore keyless",
+      "tagPrefix": "mero-kms-v",
+      "asset": "kms-attestation-policy.json",
+      "records": [
+        "kms-attestation-policy.json",
+        "kms-attestation-policy.locked-read-only.json",
+        "kms-release-manifest.json"
+      ],
+      "firstRun": 47
+    }
+  ],
+  "sourceOf": {
+    "merodVersion": "calimero-network/core"
+  },
+  "explained": {
+    "unpublished:release-node-image-gcp.yaml:269": "mero-tee-v2.3.139 was published on 5 November 2026 and deleted the same day to retry its publish job. GitHub does not allow a deleted tag to be used again, so the next version, 2.3.140, replaced it. See \"A release tag is single-use\" in docs/src/content/docs/operate/runbooks.mdx.",
+    "unpublished:release-node-image-gcp.yaml:270": "mero-tee-v2.3.139 was published on 5 November 2026 and deleted the same day to retry its publish job. GitHub does not allow a deleted tag to be used again, so the next version, 2.3.140, replaced it. See \"A release tag is single-use\" in docs/src/content/docs/operate/runbooks.mdx.",
+    "unpublished:release-node-image-gcp.yaml:303": "The upload step failed after signing, so mero-tee-v2.3.171 is public without its files. 2.3.172 replaced it.",
+    "unpublished:release-kms.yaml:60": "The release job failed after signing, before the upload. mero-kms-v2.3.114 was never published.",
+    "unpublished:release-kms.yaml:77": "The run was cancelled after signing, before the upload. mero-kms-v2.3.119 was never published.",
+    "unpublished:release-kms.yaml:119": "The upload step failed after signing, in two attempts. The KMS half of 2.3.139, which 2.3.140 replaced.",
+    "unpublished:release-kms.yaml:166": "The upload step failed after signing, so mero-kms-v2.3.170 is public without its files.",
+    "signed-again:mero-kms-v2.3.112:2": "The first attempt published the release and then failed. The second signed its build again, and its upload was refused.",
+    "signed-again:mero-tee-v2.3.113:3": "Later commits ran the release workflow again with the same version. Those runs signed their build, found the release already public, and uploaded nothing. No release shows the extra signatures.",
+    "signed-again:mero-tee-v2.3.114:2": "Later commits ran the release workflow again with the same version. Those runs signed their build, found the release already public, and uploaded nothing. No release shows the extra signatures.",
+    "signed-again:mero-tee-v2.3.123:2": "Later commits ran the release workflow again with the same version. Those runs signed their build, found the release already public, and uploaded nothing. No release shows the extra signatures."
+  }
+}

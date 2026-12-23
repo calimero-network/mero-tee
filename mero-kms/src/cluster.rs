@@ -2,9 +2,11 @@
 //!
 //! The rule is **"same as me"**: a replica hands the root only to a TD whose
 //! quote carries exactly its own MRTD and RTMR0–3, is not a debug TD, and has a
-//! TCB status the image's baked policy allows. There is no allowlist to extend
-//! and no owner to ask, so the only code that can ever hold the root is the code
-//! already holding it.
+//! TCB status the image's baked policy allows. The one exception is firmware:
+//! a peer whose `(MRTD, RTMR0)` pair is in the image's baked
+//! `PEER_ALLOWED_FIRMWARE` and whose RTMR1–3 equal this replica's is admitted
+//! too. There is no allowlist to extend at run time and no owner to ask, so the
+//! only code that can ever hold the root is the code already holding it.
 //!
 //! Both sides attest. If the joiner did not check the giver, anyone could hand
 //! it a root they chose, and then know every key it derives.
@@ -46,7 +48,7 @@ use crate::handlers::errors::ServiceError;
 use crate::handlers::AppState;
 use crate::measurement::is_debug_td;
 use crate::peers::Peers;
-use crate::policy::AttestationPolicy;
+use crate::policy::{firmware_listed, AttestationPolicy};
 
 const JOIN_DOMAIN: &[u8] = b"mero-kms/cluster/join/v2";
 const GIVE_DOMAIN: &[u8] = b"mero-kms/cluster/give/v1";
@@ -275,6 +277,19 @@ fn open_root(
     Root::from_bytes(plain)
 }
 
+/// A peer on other firmware: its `(MRTD, RTMR0)` is in `PEER_ALLOWED_FIRMWARE`
+/// and its RTMR1-3 equal this replica's.
+fn is_listed_firmware_peer(
+    theirs: &Measurements,
+    own: &Measurements,
+    policy: &AttestationPolicy,
+) -> bool {
+    theirs.rtmr1 == own.rtmr1
+        && theirs.rtmr2 == own.rtmr2
+        && theirs.rtmr3 == own.rtmr3
+        && firmware_listed(&policy.peer_firmware, &theirs.mrtd, &theirs.rtmr0)
+}
+
 /// The "same as me" rule, over a quote that already passed cryptographic
 /// verification and its report-data binding.
 fn check_peer(
@@ -312,7 +327,7 @@ fn check_peer(
     crate::policy::check_tcb_evaluation_data(verification.tcb_evaluation_data_number)
         .map_err(ServiceError::TcbStatusRejected)?;
     let theirs = Measurements::of(body);
-    if &theirs != own {
+    if &theirs != own && !is_listed_firmware_peer(&theirs, own, policy) {
         return Err(ServiceError::MeasurementPolicyRejected(format!(
             "peer measurements differ from this replica's: {theirs:?}"
         )));
@@ -614,6 +629,81 @@ mod tests {
                 "register {register} differs but the peer passed"
             );
         }
+    }
+
+    fn pair(mrtd: &str, rtmr0: &str) -> crate::measurement::FirmwarePair {
+        (
+            crate::measurement::HexMeasurement::parse(mrtd).unwrap(),
+            crate::measurement::HexMeasurement::parse(rtmr0).unwrap(),
+        )
+    }
+
+    /// A peer measuring `mrtd`/`rtmr0` and otherwise this replica's registers.
+    fn peer_on_firmware(mrtd: &str, rtmr0: &str) -> VerificationResult {
+        let mut result = verified(&own());
+        result.quote.body.mrtd = mrtd.to_owned();
+        result.quote.body.rtmr0 = rtmr0.to_owned();
+        result
+    }
+
+    fn policy_listing(pairs: &[(&str, &str)]) -> AttestationPolicy {
+        AttestationPolicy {
+            peer_firmware: pairs.iter().map(|(m, r)| pair(m, r)).collect(),
+            ..policy()
+        }
+    }
+
+    #[test]
+    fn a_peer_on_listed_other_firmware_with_equal_rtmr1_to_3_passes() {
+        let (m, r) = ("1".repeat(96), "2".repeat(96));
+        let policy = policy_listing(&[(&m, &r)]);
+        check_peer(
+            &peer_on_firmware(&m, &r.to_ascii_uppercase()),
+            &own(),
+            &policy,
+        )
+        .unwrap();
+        // The own pair needs no listing.
+        check_peer(&verified(&own()), &own(), &policy).unwrap();
+    }
+
+    #[test]
+    fn a_peer_on_listed_firmware_with_another_rtmr1_to_3_is_refused() {
+        let (m, r) = ("1".repeat(96), "2".repeat(96));
+        let policy = policy_listing(&[(&m, &r)]);
+        for register in 0..3 {
+            let mut result = peer_on_firmware(&m, &r);
+            let body = &mut result.quote.body;
+            *[&mut body.rtmr1, &mut body.rtmr2, &mut body.rtmr3][register] = "3".repeat(96);
+            assert!(
+                matches!(
+                    check_peer(&result, &own(), &policy),
+                    Err(ServiceError::MeasurementPolicyRejected(_))
+                ),
+                "RTMR{} differs but the peer passed",
+                register + 1
+            );
+        }
+    }
+
+    #[test]
+    fn a_peer_on_unlisted_firmware_is_refused() {
+        let (m, r) = ("1".repeat(96), "2".repeat(96));
+        let policy = policy_listing(&[("4".repeat(96).as_str(), "5".repeat(96).as_str())]);
+        assert!(matches!(
+            check_peer(&peer_on_firmware(&m, &r), &own(), &policy),
+            Err(ServiceError::MeasurementPolicyRejected(_))
+        ));
+    }
+
+    #[test]
+    fn a_peer_mixing_the_mrtd_and_rtmr0_of_two_listed_pairs_is_refused() {
+        let [a, b, c, d] = ["1", "2", "3", "4"].map(|v| v.repeat(96));
+        let policy = policy_listing(&[(&a, &b), (&c, &d)]);
+        assert!(matches!(
+            check_peer(&peer_on_firmware(&a, &d), &own(), &policy),
+            Err(ServiceError::MeasurementPolicyRejected(_))
+        ));
     }
 
     #[test]

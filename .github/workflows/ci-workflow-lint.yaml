@@ -11,6 +11,7 @@ on:
       - "scripts/inference/**"
       - "scripts/image/**"
       - "mero-tee/**"
+      - "attestation-verifier/**"
   push:
     branches:
       - master
@@ -23,6 +24,7 @@ on:
       - "scripts/inference/**"
       - "scripts/image/**"
       - "mero-tee/**"
+      - "attestation-verifier/**"
   workflow_dispatch:
 
 permissions:
@@ -181,6 +183,25 @@ jobs:
         id: kms_get_version_info_test
         shell: bash
         run: scripts/ci/tests/kms-get-version-info-test.sh
+
+      # Each release lists the firmware pairs (MRTD with RTMR0) of the last four
+      # firmware it saw, carried from earlier signed releases: the one rule for a
+      # valid pair list, the carry-forward (against fake gh and cosign) and the
+      # node release assembly that uses it.
+      - name: Check the firmware pair rules
+        id: firmware_pairs_jq_test
+        shell: bash
+        run: scripts/ci/tests/firmware-pairs-jq-test.sh
+
+      - name: Check firmware pairs are carried from earlier signed releases
+        id: collect_firmware_pairs_test
+        shell: bash
+        run: scripts/ci/tests/collect-firmware-pairs-test.sh
+
+      - name: Check the node release publishes firmware pairs
+        id: node_published_firmware_test
+        shell: bash
+        run: scripts/ci/tests/node-published-firmware-test.sh
 
       # Secrets must be CREATED restricted, not created loose and tightened.
       # None of these units set `UMask=`, so systemd's default 0022 makes a
@@ -459,6 +480,17 @@ jobs:
         shell: bash
         run: scripts/ci/tests/kms-inference-policy-signing-test.sh
 
+      - name: Check the inference policy never lists a retired firmware pair
+        id: inference_probe_retired_pair_test
+        shell: bash
+        run: scripts/ci/tests/inference-probe-retired-pair-test.sh
+
+      - name: Check the attestation verifier matches firmware as pairs
+        id: attestation_verifier_test
+        shell: bash
+        working-directory: attestation-verifier
+        run: node --test
+
       # Logs leave the TEE for an endpoint the VM operator chooses. Every image
       # routes them through egress-guard.vrl first; runs it with the pinned
       # Vector release and validates each generated config.
@@ -466,6 +498,13 @@ jobs:
         id: log_egress_guard_test
         shell: bash
         run: scripts/ci/tests/log-egress-guard-test.sh
+
+      # The daily release log check says so when a signed release, its run, its
+      # commit or its Rekor entry is gone.
+      - name: Check the release log check finds what disappeared
+        id: release_log_test
+        shell: bash
+        run: python3 scripts/ci/tests/release-log-test.py
 
       - name: Summarize lint outcomes
         if: ${{ always() }}
@@ -487,6 +526,11 @@ jobs:
             --checks-line "- release image name test: ${{ steps.release_image_name_test.outcome }}" \
             --checks-line "- image-number allocation test: ${{ steps.allocate_image_version_test.outcome }}" \
             --checks-line "- KMS release publishes over a draft: ${{ steps.kms_get_version_info_test.outcome }}" \
+            --checks-line "- firmware pair rules: ${{ steps.firmware_pairs_jq_test.outcome }}" \
+            --checks-line "- attestation verifier tests: ${{ steps.attestation_verifier_test.outcome }}" \
+            --checks-line "- inference policy drops retired pairs: ${{ steps.inference_probe_retired_pair_test.outcome }}" \
+            --checks-line "- firmware pairs carried from signed releases: ${{ steps.collect_firmware_pairs_test.outcome }}" \
+            --checks-line "- node release publishes firmware pairs: ${{ steps.node_published_firmware_test.outcome }}" \
             --checks-line "- token files created under umask: ${{ steps.secret_umask_test.outcome }}" \
             --checks-line "- data disk mounted before use: ${{ steps.data_disk_test.outcome }}" \
             --checks-line "- recovery and backup disks mounted safely: ${{ steps.app_disks_test.outcome }}" \
@@ -514,6 +558,7 @@ jobs:
             --checks-line "- image build inputs pinned by sha256: ${{ steps.build_inputs_pinned_test.outcome }}" \
             --checks-line "- release signs only the inference allowlists: ${{ steps.kms_inference_policy_signing_test.outcome }}" \
             --checks-line "- logs leave only through the egress guard: ${{ steps.log_egress_guard_test.outcome }}" \
+            --checks-line "- release log check finds what disappeared: ${{ steps.release_log_test.outcome }}" \
             --result-line "- Job status: ${{ job.status }}" \
             --result-line "- ${result_line}" \
             --artifacts-line "- n/a" \
