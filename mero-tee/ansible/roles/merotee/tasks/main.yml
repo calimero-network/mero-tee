@@ -247,6 +247,8 @@
         Environment=MEROD_METRICS_LISTEN=127.0.0.1:9464
         ExecStart=/usr/local/bin/merod --home /mnt/data/merod --node default run
         Restart=always
+        # The open-files limit merod starts with.
+        LimitNOFILE=524288
         # A core dump of merod holds its storage key and every app's state.
         LimitCORE=0
 
