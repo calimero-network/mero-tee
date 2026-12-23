@@ -122,9 +122,9 @@ There is exactly one source, fixed at build time:
    (`extract-node-allowlist.sh`), and bakes them into that profile's KMS image
    (`kms_node_policy_file` → `/etc/mero-kms/kms.env`). The `mero-kms` role asserts the
    same shapes, for the agent allowlist too.
-3. At startup the KMS reads `ALLOWED_TCB_STATUSES` / `ALLOWED_MRTD` /
-   `ALLOWED_RTMR0..3` (and, on a KMS that serves agents, `AGENT_ALLOWED_MRTD` /
-   `AGENT_ALLOWED_RTMR0..3` from `kms_agent_policy_file`) from that baked environment
+3. At startup the KMS reads `ALLOWED_TCB_STATUSES` / `ALLOWED_FIRMWARE` /
+   `ALLOWED_RTMR1..3` / `PEER_ALLOWED_FIRMWARE` (and, on a KMS that serves agents,
+   `AGENT_ALLOWED_FIRMWARE` / `AGENT_ALLOWED_RTMR1..3` from `kms_agent_policy_file`) from that baked environment
    and validates them. There is no
    runtime fetch, no signature to check, no degraded mode and no override: changing the
    allowlist means building a new KMS image, which the running cluster refuses to join.

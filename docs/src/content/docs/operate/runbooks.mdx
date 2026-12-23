@@ -61,8 +61,8 @@ has the rationale.
    base URLs of the replicas already ready, e.g.
    `kms-peers=http://10.0.0.5:8080`. Each one asks a peer for a nonce, sends its
    own quote, and receives the root sealed to a one-time key once the peer has
-   checked that the quote carries **exactly its own** MRTD and RTMR0–3 and is not
-   a debug TD. The joiner checks the giver the same way. Wait for
+   checked that the quote carries **exactly its own** MRTD and RTMR0–3 (or its
+   own RTMR1–3 on a pair in `PEER_ALLOWED_FIRMWARE`) and is not a debug TD. The joiner checks the giver the same way. Wait for
    `clusterRootReady: true` on every replica.
 
 4. **Clear `kms-bootstrap` on the first replica** (set it to `false`). It already

@@ -170,9 +170,13 @@ fn test_policy_rejects_untrusted_mrtd() {
             enforce_measurement_policy: true,
             allowed_tcb_statuses: vec!["uptodate".to_owned()],
             entries: vec![PolicyEntry {
-                allowed_mrtd: vec![HexMeasurement::parse(&"1".repeat(96)).unwrap()],
+                allowed_firmware: vec![(
+                    HexMeasurement::parse(&"1".repeat(96)).unwrap(),
+                    HexMeasurement::parse(&"0".repeat(96)).unwrap(),
+                )],
                 ..PolicyEntry::new(Role::Node)
             }],
+            ..AttestationPolicy::default()
         },
         ..Config::default()
     };
@@ -195,6 +199,7 @@ fn test_policy_accepts_allowlisted_measurements() {
             enforce_measurement_policy: true,
             allowed_tcb_statuses: vec!["uptodate".to_owned()],
             entries: vec![entry_of(Role::Node, &zero_48b, &zero_48b)],
+            ..AttestationPolicy::default()
         },
         ..Config::default()
     };
@@ -220,8 +225,7 @@ fn test_key_path_for_peer_includes_namespace_profile_and_peer_id() {
 fn entry_of(role: Role, base: &HexMeasurement, rtmr3: &HexMeasurement) -> PolicyEntry {
     PolicyEntry {
         role,
-        allowed_mrtd: vec![base.clone()],
-        allowed_rtmr0: vec![base.clone()],
+        allowed_firmware: vec![(base.clone(), base.clone())],
         allowed_rtmr1: vec![base.clone()],
         allowed_rtmr2: vec![base.clone()],
         allowed_rtmr3: vec![rtmr3.clone()],
@@ -248,6 +252,7 @@ fn node_and_agent_config(node_rtmr3: &str, agent_rtmr3: &str) -> Config {
                     &HexMeasurement::parse(agent_rtmr3).unwrap(),
                 ),
             ],
+            ..AttestationPolicy::default()
         },
         ..Config::default()
     }
@@ -302,6 +307,7 @@ fn a_quote_mixing_node_and_agent_registers_is_rejected() {
                 // Agent: the quote's RTMR3, another MRTD..RTMR2.
                 entry_of(Role::Agent, &other, &zero_48b),
             ],
+            ..AttestationPolicy::default()
         },
         ..Config::default()
     };
@@ -315,6 +321,79 @@ fn a_quote_mixing_node_and_agent_registers_is_rejected() {
     assert!(message.contains("closest policy entry: node"), "{message}");
 }
 
+/// A node entry listing two firmware pairs and the zeroed fixture quote's RTMR1-3.
+fn two_firmware_config(pairs: [(&str, &str); 2]) -> Config {
+    let zero_48b = HexMeasurement::parse(&"0".repeat(96)).unwrap();
+    let parse = |c: &str| HexMeasurement::parse(&c.repeat(96)).unwrap();
+    Config {
+        attestation_policy: AttestationPolicy {
+            enforce_measurement_policy: true,
+            allowed_tcb_statuses: vec!["uptodate".to_owned()],
+            entries: vec![PolicyEntry {
+                allowed_firmware: pairs.map(|(m, r)| (parse(m), parse(r))).to_vec(),
+                ..entry_of(Role::Node, &zero_48b, &zero_48b)
+            }],
+            ..AttestationPolicy::default()
+        },
+        ..Config::default()
+    }
+}
+
+fn quote_on_firmware(mrtd: &str, rtmr0: &str) -> calimero_tee_attestation::VerificationResult {
+    let mut verification = policy_verification_result(0x46);
+    verification.tcb_status = Some("UpToDate".to_owned());
+    verification.quote.body.mrtd = mrtd.repeat(96);
+    verification.quote.body.rtmr0 = rtmr0.repeat(96);
+    verification
+}
+
+#[test]
+fn a_quote_on_any_listed_firmware_pair_is_released_a_key() {
+    let config = two_firmware_config([("1", "2"), ("3", "4")]);
+    for (mrtd, rtmr0) in [("1", "2"), ("3", "4")] {
+        let verification = quote_on_firmware(mrtd, rtmr0);
+        assert!(matches!(
+            get_key::enforce_attestation_policy(&config, &verification),
+            Ok(Role::Node)
+        ));
+    }
+}
+
+/// MRTD and RTMR0 each appear in a listed pair, but never together: no
+/// firmware produces that quote, so it must not be released a key.
+#[test]
+fn a_quote_mixing_the_mrtd_and_rtmr0_of_two_listed_pairs_is_refused() {
+    let config = two_firmware_config([("1", "2"), ("3", "4")]);
+    for (mrtd, rtmr0) in [("1", "4"), ("3", "2")] {
+        let verification = quote_on_firmware(mrtd, rtmr0);
+        let result = get_key::enforce_attestation_policy(&config, &verification);
+        let Err(ServiceError::MeasurementPolicyRejected(message)) = result else {
+            panic!("a mixed pair must be rejected, got {result:?}");
+        };
+        assert!(
+            message.contains(&format!("MRTD {}", mrtd.repeat(12))),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("RTMR0 {}", rtmr0.repeat(12))),
+            "{message}"
+        );
+        assert!(message.contains("matched as a pair"), "{message}");
+    }
+}
+
+#[test]
+fn a_listed_pair_with_an_unlisted_rtmr1_is_refused() {
+    let config = two_firmware_config([("1", "2"), ("3", "4")]);
+    let mut verification = quote_on_firmware("1", "2");
+    verification.quote.body.rtmr1 = "9".repeat(96);
+    let result = get_key::enforce_attestation_policy(&config, &verification);
+    let Err(ServiceError::MeasurementPolicyRejected(message)) = result else {
+        panic!("an unlisted RTMR1 must be rejected, got {result:?}");
+    };
+    assert!(message.contains("RTMR1"), "{message}");
+}
+
 #[test]
 fn a_policy_with_no_entries_rejects_every_quote() {
     let mut verification = policy_verification_result(0x44);
@@ -324,6 +403,7 @@ fn a_policy_with_no_entries_rejects_every_quote() {
             enforce_measurement_policy: true,
             allowed_tcb_statuses: vec!["uptodate".to_owned()],
             entries: Vec::new(),
+            ..AttestationPolicy::default()
         },
         ..Config::default()
     };
@@ -1044,13 +1124,16 @@ fn the_locked_kms_refuses_debug_image_measurements() {
             enforce_measurement_policy: true,
             allowed_tcb_statuses: vec!["uptodate".to_owned()],
             entries: vec![PolicyEntry {
-                allowed_mrtd: parse(list(locked, "mrtd")),
-                allowed_rtmr0: parse(list(locked, "rtmr0")),
+                allowed_firmware: parse(list(locked, "mrtd"))
+                    .into_iter()
+                    .zip(parse(list(locked, "rtmr0")))
+                    .collect(),
                 allowed_rtmr1: parse(list(locked, "rtmr1")),
                 allowed_rtmr2: parse(list(locked, "rtmr2")),
                 allowed_rtmr3: parse(list(locked, "rtmr3")),
                 ..PolicyEntry::new(Role::Node)
             }],
+            ..AttestationPolicy::default()
         },
         ..Config::default()
     };

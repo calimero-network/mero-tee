@@ -6,7 +6,8 @@ attestation and releases that node's storage encryption key.
 mero-kms runs as a cluster of plain TDX VMs, one cluster per release. Keys derive
 (HKDF-SHA256) from a random **root** that exists only in the replicas' memory: the
 first replica generates it, and every other replica gets it from a peer whose quote
-carries exactly its own MRTD and RTMR0–3 ("same as me"; both sides attest). Nothing
+carries exactly its own MRTD and RTMR0–3 ("same as me"; both sides attest), or its
+own RTMR1–3 on a firmware `(MRTD, RTMR0)` pair baked in as `PEER_ALLOWED_FIRMWARE`. Nothing
 writes the root to disk, and replicas never restart in place: a dead replica is
 replaced by a new VM that joins its peers. See the [design](../docs/design/gcp-tdx-kms.md).
 
@@ -55,7 +56,9 @@ at least one allowed value. See `src/config/mod.rs` for the full table.
 | `KEY_NAMESPACE_PREFIX` | `merod/storage` | Key paths are `{prefix}/{profile}/{peerId}` |
 | `ENFORCE_MEASUREMENT_POLICY` | `true` | Enforce the node allowlist |
 | `ALLOWED_TCB_STATUSES` | `uptodate` | Allowed TCB statuses, for nodes and for joining replicas |
-| `ALLOWED_MRTD`, `ALLOWED_RTMR0`…`ALLOWED_RTMR3` | — | Comma-separated node measurements (96 hex chars each) |
+| `ALLOWED_FIRMWARE` | — | Comma-separated node `mrtd:rtmr0` pairs (96 hex chars per side, at most 32). A quote's MRTD and RTMR0 must be one listed pair. Replaces `ALLOWED_MRTD` and `ALLOWED_RTMR0`, which refuse startup |
+| `ALLOWED_RTMR1`…`ALLOWED_RTMR3` | — | Comma-separated node measurements (96 hex chars each) |
+| `PEER_ALLOWED_FIRMWARE` | — | Optional `mrtd:rtmr0` pairs a joining replica may have besides this replica's own; its RTMR1–3 must still equal this replica's |
 | `MERO_KMS_REQUIRE_SEALED_KEY_RELEASE` | `true` | Refuse `/get-key` requests without `sealToB64` |
 | `MERO_KMS_BOOTSTRAP` | `false` | Generate the cluster root (exactly one replica, once) |
 | `MERO_KMS_PEERS` | — | Comma-separated base URLs of replicas to join from; required unless bootstrapping |

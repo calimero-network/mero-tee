@@ -71,9 +71,10 @@ deployed by the same pipeline as the node image (`mero-tee/playbook.yml`,
 ### The freeze rule: "same as me"
 
 A KMS VM gives the root only to a VM whose TDX quote carries **exactly its own**
-MRTD and RTMR0–3. There is no allowlist, no config and no owner. The only code
-that can ever hold the root is the code already holding it. The quote must
-also:
+MRTD and RTMR0–3. The one exception is firmware: with RTMR1–3 equal, its
+`(MRTD, RTMR0)` may instead be a pair baked into the image. No config or owner
+can extend that list, so the only code that can ever hold the root is the code
+already holding it. The quote must also:
 
 - **not be a debug TD.** The `TDATTRIBUTES` debug bit leaves the measurements
   unchanged but lets the host read TD memory, so a debug TD is refused whatever

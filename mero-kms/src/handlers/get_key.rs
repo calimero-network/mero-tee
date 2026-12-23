@@ -528,9 +528,9 @@ pub(crate) fn signature_payload(
         .map_err(|e| ServiceError::InvalidSignature(format!("failed to serialize payload: {}", e)))
 }
 
-/// Verify that the quote's TCB status is allowed and that all five TDX
-/// measurement registers (MRTD, RTMR0-3) match ONE policy entry, and return
-/// that entry's role. Skipped entirely when `enforce_measurement_policy` is
+/// Verify that the quote's TCB status is allowed, that its `(MRTD, RTMR0)` is
+/// a listed pair of ONE policy entry and its RTMR1-3 are in that entry's
+/// lists, and return that entry's role. Skipped entirely when `enforce_measurement_policy` is
 /// false (dev/debug only), which releases node keys as before roles existed.
 ///
 /// On no match, the error names the first failing register of the entry that
@@ -547,19 +547,17 @@ pub(crate) fn enforce_attestation_policy(
     enforce_tcb_status(policy, verification_result)?;
 
     let body = &verification_result.quote.body;
-    let quote_registers: [&str; 5] = [
-        &body.mrtd,
-        &body.rtmr0,
-        &body.rtmr1,
-        &body.rtmr2,
-        &body.rtmr3,
-    ];
+    let quote_rtmrs: [&str; 3] = [&body.rtmr1, &body.rtmr2, &body.rtmr3];
 
     let mut closest: Option<(usize, Role, String)> = None;
     for entry in &policy.entries {
         let mut matched = 0;
         let mut first_failure = None;
-        for ((label, allowlist), actual) in entry.register_fields().iter().zip(quote_registers) {
+        match AttestationPolicy::check_firmware(entry, &body.mrtd, &body.rtmr0) {
+            Ok(()) => matched += 2,
+            Err(msg) => first_failure = Some(msg),
+        }
+        for ((label, allowlist), actual) in entry.rtmr_fields().iter().zip(quote_rtmrs) {
             match AttestationPolicy::check_measurement(allowlist, label, actual) {
                 Ok(()) => matched += 1,
                 Err((_, msg)) => {

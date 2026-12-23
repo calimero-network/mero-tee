@@ -2,7 +2,7 @@
 //!
 //! Keys derive from a random **root** that exists only in this process's
 //! memory. The first replica of a cluster generates it; every other replica gets
-//! it from a peer whose quote carries exactly its own measurements (see
+//! it from a peer running the same image, on its own or a listed firmware (see
 //! `cluster`). Nothing ever writes it to disk, so nobody outside a genuine
 //! replica can hold it. Quotes come from the kernel's configfs-tsm interface.
 //!

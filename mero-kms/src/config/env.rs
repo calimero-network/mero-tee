@@ -2,6 +2,10 @@
 
 use eyre::{bail, Result as EyreResult};
 
+use crate::measurement::{FirmwarePair, HexMeasurement};
+
+const MAX_FIRMWARE_PAIRS: usize = 32; // bounds the list a baked env can carry
+
 fn parse_bool_flag(raw: &str) -> EyreResult<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Ok(true),
@@ -70,6 +74,43 @@ pub fn parse_measurement_list_env(
         Err(std::env::VarError::NotPresent) => Ok(Vec::new()),
         Err(std::env::VarError::NotUnicode(_)) => bail!("{name} must be valid UTF-8"),
     }
+}
+
+/// Parse a comma-separated env var of `mrtd:rtmr0` pairs. An unset or blank
+/// variable is an empty list; an empty element, a duplicate, a malformed side
+/// or more than [`MAX_FIRMWARE_PAIRS`] pairs is an error.
+pub fn parse_firmware_list_env(name: &str) -> EyreResult<Vec<FirmwarePair>> {
+    let Some(raw) = read_env_utf8(name)? else {
+        return Ok(Vec::new());
+    };
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut pairs: Vec<FirmwarePair> = Vec::new();
+    for element in raw.split(',') {
+        let element = element.trim();
+        if element.is_empty() {
+            bail!("{name}: empty element");
+        }
+        let (mrtd, rtmr0) = element
+            .split_once(':')
+            .ok_or_else(|| eyre::eyre!("{name}: '{element}' is not <mrtd>:<rtmr0>"))?;
+        let parse = |side: &str, label: &str| {
+            HexMeasurement::parse(side.trim()).map_err(|e| eyre::eyre!("{name}: {label}: {e}"))
+        };
+        let pair = (parse(mrtd, "MRTD")?, parse(rtmr0, "RTMR0")?);
+        if pairs.contains(&pair) {
+            bail!("{name}: duplicate pair {mrtd}:{rtmr0}");
+        }
+        pairs.push(pair);
+    }
+    if pairs.len() > MAX_FIRMWARE_PAIRS {
+        bail!(
+            "{name}: at most {MAX_FIRMWARE_PAIRS} pairs, got {}",
+            pairs.len()
+        );
+    }
+    Ok(pairs)
 }
 
 #[cfg(test)]
