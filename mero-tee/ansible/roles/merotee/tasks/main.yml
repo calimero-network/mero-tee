@@ -256,6 +256,14 @@
         WantedBy=multi-user.target
     dest: /etc/systemd/system/merod.service
 
+# The range starts above every port a service of the image listens on.
+- name: Widen the range of source ports
+  copy:
+    content: |
+      net.ipv4.ip_local_port_range=10240 65535
+    dest: /etc/sysctl.d/60-calimero-ports.conf
+    mode: "0644"
+
 # --- Nothing secret persists on the boot disk -------------------------------
 #
 # TDX encrypts this VM's memory; the boot disk is as readable to the cloud
