@@ -531,7 +531,64 @@ class WhenThingsFail(Case):
                 self.assertEqual((error, self.cloud.reports[-1]["error"]), ("over-limit", "over-limit"))
                 given.clear()
                 days += 1
+                self.assertLess(days, 9)
         self.assertEqual((days, self.paths()), (2, [f"file{n}" for n in range(6)]))
+
+    def test_a_large_file_over_what_is_left_of_the_day_waits_a_day_and_holds_up_nothing(self):
+        real, noon = time.time, time.time() // 86400 * 86400 + 43200
+        days, asked, link, up = 0, [], m.Mdma.upload_link, self.uploader()
+
+        def put(path, size, age):
+            os.utime(self.put(path, b"x" * size), (noon - age, noon - age))
+
+        def limited(mdma, sha256, md5, size):
+            asked.append(size)
+            self.assertLess(len(asked), 9)
+            if days == 0 and size > 2048:
+                raise m.Refused(429)
+            return link(mdma, sha256, md5, size)
+
+        def clock():
+            return noon + days * 86400 + real() - began
+
+        def run_pass():
+            asked.clear()
+            return self.run_pass(up), len(asked)
+
+        put("large", 2000, 900)
+        put("1.snap", 600, 800)
+        put("1.snap.manifest", 600, 800)
+        put("small", 5, 100)
+        began = real()
+        with mock.patch.object(m, "BATCH_BYTES", 1000), mock.patch.object(m.Mdma, "upload_link", limited), \
+                mock.patch.object(m.time, "time", clock), \
+                mock.patch.object(m.time, "time_ns", lambda: int(clock() * 10**9)):
+            self.assertEqual(run_pass(), ("over-limit", 3))
+            self.assertEqual(self.paths(), ["small"])
+            for _ in range(2):  # not read again that day, and still an error with its age
+                self.assertEqual(run_pass(), ("over-limit", 0))
+                last = self.cloud.reports[-1]
+                self.assertEqual((last["error"], last["pendingSince"]), ("over-limit", noon - 900))
+            put("large", 2001, 700)  # another file by that name
+            self.assertEqual(run_pass(), ("over-limit", 1))
+            days = 1
+            self.assertEqual(run_pass(), (None, 2))
+            self.assertEqual(up.refused, {})
+        self.assertEqual(self.paths(), ["1.snap", "1.snap.manifest", "large", "small"])
+
+    def test_a_large_file_mdma_refuses_for_another_reason_ends_the_pass(self):
+        self.put("large", b"x" * 11, age=900)
+        self.put("small", b"12345", age=100)
+        up = self.uploader()
+        with mock.patch.object(m, "BATCH_BYTES", 10):
+            self.cloud.fail["uploads"] = 503
+            self.assertEqual(self.run_pass(up), "mdma-refused")
+            self.cloud.fail = {"report": 429}
+            self.assertEqual(self.run_pass(up), "over-limit")
+            self.assertEqual((self.cloud.puts, self.paths()), (1, ["large"]))  # sent, and to be settled
+            self.cloud.fail.clear()
+            self.assertIsNone(self.run_pass(up))
+        self.assertEqual((self.cloud.puts, self.paths()), (2, ["large", "small"]))
 
     def test_a_long_upload_is_reported_while_it_runs(self):
         self.put("a", b"x" * 3 * m.CHUNK)
@@ -719,6 +776,49 @@ class WhatMdmaIsTold(Case):
                 self.assertEqual(self.run_pass(up), "file-unreadable")
         (self.root / "app/a").unlink()
         self.assertEqual(self.run_pass(up), "file-lost")
+
+    def test_more_waiting_files_than_are_remembered_are_an_error(self):
+        for n in range(3):
+            self.put(f"file{n}")
+        self.cloud.fail["uploads"] = 503
+        up = self.uploader()
+        self.run_pass(up)
+        for n in range(3):
+            self.put(f"file{n}", age=0)  # still there, though not found among the finished ones
+        with mock.patch.object(m, "MAX_EXPECTED", 3):
+            self.assertIsNone(self.run_pass(up))
+        self.assertEqual(len(up.expected), 3)
+        self.put("file3")
+        self.run_pass(up)
+        with mock.patch.object(m, "MAX_EXPECTED", 3):
+            self.put("file3", age=0)
+            self.assertEqual(self.run_pass(up), "too-many-files")
+        self.assertEqual(len(up.expected), 3)
+
+    def test_every_error_is_logged_and_one_is_reported(self):
+        self.put("big", b"x" * 11)
+        self.put("\x01" * 40)
+        logged = []
+        with mock.patch.object(m, "MAX_BYTES", 10), mock.patch.object(m, "log", logged.append):
+            self.assertEqual(self.run_pass(), "file-too-large")
+        self.assertIn("file-too-large, file-unreadable", " ".join(logged))
+
+    def test_a_node_starts_at_a_moment_of_its_own(self):
+        """Or all nodes of a cluster that boot together would report in the same second every minute."""
+        slept = []
+
+        def run_pass(_):
+            raise KeyboardInterrupt
+
+        said = {"BACKUP_UPLOAD_URL": "https://mdma.example.test", "NODE_KEY_FILE": str(self.key),
+                "BACKUP_DIR": str(self.root), "STATE_FILE": str(self.home / "state.json")}
+        with mock.patch.dict(os.environ, said), mock.patch.object(m.time, "sleep", slept.append), \
+                mock.patch.object(m.Uploader, "run_pass", run_pass):
+            for _ in range(20):
+                self.assertRaises(KeyboardInterrupt, m.main)
+        self.assertEqual(len(slept), 20)
+        self.assertTrue(all(0 <= seconds <= m.PASS_SECONDS for seconds in slept))
+        self.assertGreater(max(slept) - min(slept), m.PASS_SECONDS / 4)
 
     def test_a_surprise_is_a_fixed_code_and_names_no_file(self):
         self.put("secret-name")
@@ -928,6 +1028,15 @@ class WhatCoreReads(Case):
         with mock.patch.object(m, "BATCH_FILES", 5):
             self.assertIsNone(self.run_pass())
         self.assertEqual((self.cloud.puts, len(self.paths())), (3, 10))
+
+    def test_what_is_gone_is_taken_off_the_list_at_once(self):
+        for path in ("a", "b"):
+            self.put(path)
+        up = self.uploader()
+        self.run_pass(up)
+        (self.root / "a").unlink()
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(list(json.loads((self.home / "state.json").read_text())["done"]), ["b"])
 
     def test_nothing_is_listed_before_mdma_confirms_it(self):
         """Also not in a save while mdma is asked, which a report during an upload could make."""

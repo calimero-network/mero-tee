@@ -291,6 +291,10 @@ error and goes on, oldest files first. New files wait only while 200,000
 uploaded ones are still there. It reads at most 64 MiB/s, and each file twice,
 so one leaves at half that.
 
+mdma allows each node an amount per day (UTC). A file, or a `.snap` with its
+`.manifest`, that is over 256 MiB and over what is left of it waits until the
+next day while smaller ones go on; the error `over-limit` stays until then.
+
 Some files are left out, which is an error for as long as they are there:
 
 - **over 300 GiB**, alone or as a `.snap` with its `.manifest`: mdma gives no
@@ -300,8 +304,9 @@ Some files are left out, which is an error for as long as they are there:
 
 An entry under `done` in `state.json` says which bytes were read from the disk
 and confirmed in the bucket, not that merod wrote them: the host can change the
-backup disk. After a bucket change that could not be written there yet, the
-entries for the old bucket stay for up to 7 days.
+backup disk. merod must ignore an entry older than 7 days: after a bucket change
+that could not be written there yet, the entries for the old bucket stay, and
+only their age tells merod to stop going by them.
 
 mdma alerts when a node stops reporting, when a file waits or an error lasts,
 when a waiting file disappears, and when the backup disk is nearly full. It

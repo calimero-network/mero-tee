@@ -27,9 +27,11 @@ import base64
 import contextlib
 import hashlib
 import http.client
+import itertools
 import json
 import math
 import os
+import random
 import stat
 import subprocess
 import sys
@@ -54,6 +56,7 @@ REPORT_SECONDS = 300  # a report this often also while one large file is on its 
 LOST_SECONDS = 3600  # how long a file lost before its upload stays an error: mdma's alert needs 30 minutes
 MANY_FILES = 100_000  # an error from here on: merod is not removing what it should
 MAX_WAITING = 50_000
+MAX_EXPECTED = 100_000  # paths: MAX_WAITING snapshots, each with its manifest
 MAX_FOLDERS = 100_000  # waiting to be read: merod makes one for each app
 # merod reads at most 64 MiB of STATE_FILE, and this unit has a MemoryMax.
 MAX_DONE = 200_000
@@ -307,6 +310,7 @@ class Uploader:
         self.more = math.inf  # since when files wait that only the next look finds
         self.held = math.inf  # since when files wait that cannot go now
         self.skipped = set()
+        self.refused = {}  # {path: ([size, mtime_ns], UTC day)}: over what mdma still allowed that day
         self.expected = set()  # not uploaded when last seen: must still be there
         self.lost_at = None
         self.error = self.last_error = None
@@ -455,6 +459,11 @@ class Uploader:
             for path, seen in files.items()
             if path not in inflight and self.done.get(path, [])[:2] != seen
         }
+        if len(self.expected) > MAX_EXPECTED:
+            errors.add("too-many-files")
+            self.expected = set(itertools.islice(self.expected, MAX_EXPECTED))
+        today = int(now // 86400)
+        self.refused = {path: refusal for path, refusal in self.refused.items() if refusal[1] == today}
         self.waiting, self.more, self.held = [], math.inf, math.inf
         full = self.full()
         for path, seen, other in scan(self.root, now, errors):
@@ -473,7 +482,11 @@ class Uploader:
             large = None not in files.values() and sum(half[0] for half in files.values()) > MAX_BYTES
             if large:
                 errors.add("file-too-large")
-            if large or None in files.values() or (full and path not in self.done) or not self.skipped.isdisjoint(files):
+            refused = any(self.refused.get(path) == (seen, today) for path, seen in files.items())
+            if refused:
+                errors.add("over-limit")
+            unfit = large or refused or None in files.values()
+            if unfit or (full and path not in self.done) or not self.skipped.isdisjoint(files):
                 self.held = min(self.held, since)
                 continue
             self.waiting.append((since, path, files))
@@ -482,11 +495,13 @@ class Uploader:
         self.keep_oldest()
         if len(here) < len(self.done):
             self.done = {p: entry for p, entry in self.done.items() if hash(p) in here or p in inflight}
+            self.save()  # a restart, and merod, see the same
         if full and not self.full():
             self.more = min(self.more, self.held)
         if count > MANY_FILES:
-            self.error = "too-many-files"
+            errors.add("too-many-files")
         if errors:
+            log(f"in the backup directory: {', '.join(sorted(errors))}")
             self.error = min(errors)
         found = {path for _, _, files in self.waiting for path in files}
         missing = {path for path in self.expected if path not in found}
@@ -557,6 +572,15 @@ class Uploader:
                 looked = False
                 try:
                     self.upload(batch, time.time())
+                except Refused as refusal:
+                    size = sum(seen[0] for seen in batch.values())
+                    if refusal.status != 429 or self.inflight or size <= BATCH_BYTES:
+                        raise
+                    # Read again only tomorrow, when mdma counts anew; what is smaller may still go today.
+                    log(f"{size} bytes are over what mdma still allows today")
+                    self.refused |= {path: (seen, int(time.time() // 86400)) for path, seen in batch.items()}
+                    self.skipped |= batch.keys()
+                    self.error = str(refusal)
                 except FileChanged as changed:
                     # Left for the next pass, so one unreadable file never holds up the rest.
                     log("a file changed or could not be read")
@@ -587,6 +611,7 @@ class Uploader:
 def main():
     mdma = Mdma(os.environ["BACKUP_UPLOAD_URL"], os.environ["NODE_KEY_FILE"])
     uploader = Uploader(os.environ["BACKUP_DIR"], os.environ["STATE_FILE"], mdma)
+    time.sleep(random.uniform(0, PASS_SECONDS))  # so nodes that boot together do not report together
     while True:
         started = time.monotonic()
         uploader.run_pass()
