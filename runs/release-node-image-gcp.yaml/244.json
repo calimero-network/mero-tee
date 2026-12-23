@@ -1,0 +1,8 @@
+{
+  "id": 39056820138,
+  "run_number": 244,
+  "head_branch": "claude/calimero-standard-comparison-7kojck",
+  "head_sha": "40cfd854c3d02da43a2c65e54ab396b0409f15d5",
+  "event": "workflow_dispatch",
+  "created_at": "2026-10-17T18:08:54Z"
+}

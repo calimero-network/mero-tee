@@ -1,0 +1,97 @@
+{
+  "tag": "2.3.146",
+  "commit_sha": "b40754b721654a3fd790a8c3260d0658febd9b24",
+  "workflow_run_id": "43221668566",
+  "workflow_run_attempt": "1",
+  "generated_at": "2026-11-12T13:50:03Z",
+  "binaries": [
+    {
+      "file": "mero-kms_x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "8d1c649348624cf3ac1333a45ecbaafd1a6d692c52e3d3b7f17ccbcbe4526089"
+    }
+  ],
+  "images": {
+    "debug": {
+      "name": "merotee-kms-debug-2-3-146",
+      "family": "merotee-kms-debug",
+      "id": "920303454656167690",
+      "project": "cloud-486420",
+      "self_link": "https://www.googleapis.com/compute/v1/projects/cloud-486420/global/images/merotee-kms-debug-2-3-146",
+      "creation_timestamp": "2026-11-12T05:40:54.485-08:00"
+    },
+    "debug-read-only": {
+      "name": "merotee-kms-debug-read-only-2-3-146",
+      "family": "merotee-kms-debug-read-only",
+      "id": "7755369312077511862",
+      "project": "cloud-486420",
+      "self_link": "https://www.googleapis.com/compute/v1/projects/cloud-486420/global/images/merotee-kms-debug-read-only-2-3-146",
+      "creation_timestamp": "2026-11-12T05:42:49.975-08:00"
+    },
+    "locked-read-only": {
+      "name": "merotee-kms-locked-read-only-2-3-146",
+      "family": "merotee-kms-locked-read-only",
+      "id": "6945290556806823717",
+      "project": "cloud-486420",
+      "self_link": "https://www.googleapis.com/compute/v1/projects/cloud-486420/global/images/merotee-kms-locked-read-only-2-3-146",
+      "creation_timestamp": "2026-11-12T05:40:26.742-08:00"
+    }
+  },
+  "verification": {
+    "kms_attest_endpoint": "/attest",
+    "report_data_layout": {
+      "bytes_0_31": "nonce",
+      "bytes_32_63": "binding_or_default_domain_separator"
+    },
+    "policy_registry_entry_path": "release-probe+node",
+    "attestation_policy_asset": "kms-attestation-policy.json",
+    "policy_profile_assets": {
+      "debug": "kms-attestation-policy.debug.json",
+      "debug-read-only": "kms-attestation-policy.debug-read-only.json",
+      "locked-read-only": "kms-attestation-policy.locked-read-only.json"
+    },
+    "compatibility_map_asset": "kms-compatibility-map.json",
+    "rekor": {
+      "index_asset": "kms-rekor-index.json"
+    }
+  },
+  "asset_purposes": {
+    "kms-checksums.txt": [
+      "operator-required",
+      "auditor-required"
+    ],
+    "kms-release-manifest.json": [
+      "operator-required",
+      "auditor-required"
+    ],
+    "kms-attestation-policy.json": [
+      "operator-required",
+      "auditor-required"
+    ],
+    "kms-attestation-policy.debug.json": [
+      "operator-required",
+      "auditor-required"
+    ],
+    "kms-attestation-policy.debug-read-only.json": [
+      "operator-required",
+      "auditor-required"
+    ],
+    "kms-attestation-policy.locked-read-only.json": [
+      "operator-required",
+      "auditor-required"
+    ],
+    "kms-compatibility-map.json": [
+      "operator-required",
+      "auditor-required"
+    ],
+    "kms-rekor-index.json": [
+      "auditor-required"
+    ],
+    "kms-trust-bundle.tar.gz": [
+      "operator-convenience",
+      "auditor-convenience"
+    ],
+    "kms-binaries-sbom.spdx.json": [
+      "auditor-required"
+    ]
+  }
+}

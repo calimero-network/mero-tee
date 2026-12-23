@@ -1,0 +1,118 @@
+{
+  "role": "node",
+  "tag": "2.3.133",
+  "generated_at": "2026-10-30T15:16:55Z",
+  "measurement_markers": {
+    "role": "calimero.role=node",
+    "profile_key": "calimero.profile",
+    "root_hash_key": "roothash",
+    "rtmr3_event": "calimero-rtmr3-v3:<role>:<profile>:<roothash>"
+  },
+  "profiles": {
+    "debug": {
+      "ita_request_kind": "v2_tdx",
+      "ita_url": "https://api.trustauthority.intel.com/appraisal/v2/attest",
+      "mrtd": "f21e6b48743fe14c2d090078ca1197f09ae4c99438677f2c79901ef80e2aeefe2f9a7eb6e3eb3b5047c4f1511731e5d3",
+      "mrtd_path": "quote:$.quoteB64",
+      "mrtd_source": "parsed_td_quote",
+      "quote_path": "$.quoteB64",
+      "tee_info_mrtd": "f21e6b48743fe14c2d090078ca1197f09ae4c99438677f2c79901ef80e2aeefe2f9a7eb6e3eb3b5047c4f1511731e5d3",
+      "tee_info_mrtd_path": "$.data.mrtd",
+      "timestamp_utc": "2026-10-30T15:14:03.695804Z",
+      "token_path": "$.token",
+      "rtmr0": "f7e03f37fe7f95934ad12a4b342d411aeede5f87bc859aff3833dbc914b95be00a0bb0176319a0743df70d44b96ba5ae",
+      "rtmr1": "1ba3dfba94d4ba2b04067d9ea4390e8c9d620eb7c8ef1fd81771d04109217e1f4734f53cc044266826faf794750ac3b9",
+      "rtmr2": "89f0839c2e8616a0c6d6f6af0464f41ede30984b14e1c74cc292d1f6daf75b2132b574f4c6c785f05d6bfce087289e1c",
+      "rtmr3": "b221e838dafa5f030618d2470e24ed55c08899c69bffcb63475b4cbca4ea18186b3e15185c2bb77764fc1f55d6574d08",
+      "allowed_mrtd": [
+        "f21e6b48743fe14c2d090078ca1197f09ae4c99438677f2c79901ef80e2aeefe2f9a7eb6e3eb3b5047c4f1511731e5d3"
+      ],
+      "allowed_rtmr0": [
+        "f7e03f37fe7f95934ad12a4b342d411aeede5f87bc859aff3833dbc914b95be00a0bb0176319a0743df70d44b96ba5ae"
+      ],
+      "allowed_rtmr1": [
+        "1ba3dfba94d4ba2b04067d9ea4390e8c9d620eb7c8ef1fd81771d04109217e1f4734f53cc044266826faf794750ac3b9"
+      ],
+      "allowed_rtmr2": [
+        "89f0839c2e8616a0c6d6f6af0464f41ede30984b14e1c74cc292d1f6daf75b2132b574f4c6c785f05d6bfce087289e1c"
+      ],
+      "allowed_rtmr3": [
+        "b221e838dafa5f030618d2470e24ed55c08899c69bffcb63475b4cbca4ea18186b3e15185c2bb77764fc1f55d6574d08"
+      ],
+      "allowed_tcb_statuses": [
+        "uptodate",
+        "outofdate"
+      ]
+    },
+    "debug-read-only": {
+      "ita_request_kind": "v2_tdx",
+      "ita_url": "https://api.trustauthority.intel.com/appraisal/v2/attest",
+      "mrtd": "f21e6b48743fe14c2d090078ca1197f09ae4c99438677f2c79901ef80e2aeefe2f9a7eb6e3eb3b5047c4f1511731e5d3",
+      "mrtd_path": "quote:$.quoteB64",
+      "mrtd_source": "parsed_td_quote",
+      "quote_path": "$.quoteB64",
+      "tee_info_mrtd": "f21e6b48743fe14c2d090078ca1197f09ae4c99438677f2c79901ef80e2aeefe2f9a7eb6e3eb3b5047c4f1511731e5d3",
+      "tee_info_mrtd_path": "$.data.mrtd",
+      "timestamp_utc": "2026-10-30T15:08:50.945339Z",
+      "token_path": "$.token",
+      "rtmr0": "f7e03f37fe7f95934ad12a4b342d411aeede5f87bc859aff3833dbc914b95be00a0bb0176319a0743df70d44b96ba5ae",
+      "rtmr1": "47e430bb3bede10bbda8a626f76a8471c5d07e31593cb4c04ac709e58990b599bdfd083bc677a91495c5c08112c0bac0",
+      "rtmr2": "795bb7491075ddef0915e66eda96c2e6c58021305dfcfbed74b3fa87dd0fc9711127bb165c9e53be9c375f0f36197d75",
+      "rtmr3": "b00ee0c1b3961dc9fd5089b19fdd8e326c1bc5a43da4d352b562cb025d8292172876f064552d481ed6d63dab3ba589c4",
+      "allowed_mrtd": [
+        "f21e6b48743fe14c2d090078ca1197f09ae4c99438677f2c79901ef80e2aeefe2f9a7eb6e3eb3b5047c4f1511731e5d3"
+      ],
+      "allowed_rtmr0": [
+        "f7e03f37fe7f95934ad12a4b342d411aeede5f87bc859aff3833dbc914b95be00a0bb0176319a0743df70d44b96ba5ae"
+      ],
+      "allowed_rtmr1": [
+        "47e430bb3bede10bbda8a626f76a8471c5d07e31593cb4c04ac709e58990b599bdfd083bc677a91495c5c08112c0bac0"
+      ],
+      "allowed_rtmr2": [
+        "795bb7491075ddef0915e66eda96c2e6c58021305dfcfbed74b3fa87dd0fc9711127bb165c9e53be9c375f0f36197d75"
+      ],
+      "allowed_rtmr3": [
+        "b00ee0c1b3961dc9fd5089b19fdd8e326c1bc5a43da4d352b562cb025d8292172876f064552d481ed6d63dab3ba589c4"
+      ],
+      "allowed_tcb_statuses": [
+        "uptodate",
+        "outofdate"
+      ]
+    },
+    "locked-read-only": {
+      "ita_request_kind": "v2_tdx",
+      "ita_url": "https://api.trustauthority.intel.com/appraisal/v2/attest",
+      "mrtd": "f21e6b48743fe14c2d090078ca1197f09ae4c99438677f2c79901ef80e2aeefe2f9a7eb6e3eb3b5047c4f1511731e5d3",
+      "mrtd_path": "quote:$.quoteB64",
+      "mrtd_source": "parsed_td_quote",
+      "quote_path": "$.quoteB64",
+      "tee_info_mrtd": "f21e6b48743fe14c2d090078ca1197f09ae4c99438677f2c79901ef80e2aeefe2f9a7eb6e3eb3b5047c4f1511731e5d3",
+      "tee_info_mrtd_path": "$.data.mrtd",
+      "timestamp_utc": "2026-10-30T15:07:26.404850Z",
+      "token_path": "$.token",
+      "rtmr0": "f7e03f37fe7f95934ad12a4b342d411aeede5f87bc859aff3833dbc914b95be00a0bb0176319a0743df70d44b96ba5ae",
+      "rtmr1": "35288300afbb21c6cbc082f7fe816d84a115d9de8d166a53bbafc06979882851dfcbf4d938b65ddb0d082fdf1b971334",
+      "rtmr2": "65289dae86f0f5dc22effb5b44e2c54b3b484711a536077e63c72ba533d8c86354924a26aa60993a8d1b9c13e2832f64",
+      "rtmr3": "b3c3bdc2dab174d8ea5b0ddcb55b8ddf86253291512d7890d248fb419afc4a75e1193f39272fa104ac641cc17ac29996",
+      "allowed_mrtd": [
+        "f21e6b48743fe14c2d090078ca1197f09ae4c99438677f2c79901ef80e2aeefe2f9a7eb6e3eb3b5047c4f1511731e5d3"
+      ],
+      "allowed_rtmr0": [
+        "f7e03f37fe7f95934ad12a4b342d411aeede5f87bc859aff3833dbc914b95be00a0bb0176319a0743df70d44b96ba5ae"
+      ],
+      "allowed_rtmr1": [
+        "35288300afbb21c6cbc082f7fe816d84a115d9de8d166a53bbafc06979882851dfcbf4d938b65ddb0d082fdf1b971334"
+      ],
+      "allowed_rtmr2": [
+        "65289dae86f0f5dc22effb5b44e2c54b3b484711a536077e63c72ba533d8c86354924a26aa60993a8d1b9c13e2832f64"
+      ],
+      "allowed_rtmr3": [
+        "b3c3bdc2dab174d8ea5b0ddcb55b8ddf86253291512d7890d248fb419afc4a75e1193f39272fa104ac641cc17ac29996"
+      ],
+      "allowed_tcb_statuses": [
+        "uptodate",
+        "outofdate"
+      ]
+    }
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "role": "kms",
+  "profile": "locked-read-only",
+  "tag": "2.3.174",
+  "commit_sha": "fae78cb2bd526a9cd3c4a45265a318ad86f25869",
+  "workflow_run_id": "50769069525",
+  "workflow_run_attempt": "1",
+  "generated_at": "2026-12-21T09:46:12Z",
+  "source": {
+    "repository": "calimero-network/mero-tee",
+    "workflow": "Release mero-kms",
+    "ref": "refs/heads/master"
+  },
+  "policy_registry_entry_path": "release-probe+node",
+  "measurement_markers": {
+    "kms_role": "calimero.role=kms",
+    "node_role": "calimero.role=node",
+    "node_profile_key": "calimero.profile",
+    "node_root_hash_key": "roothash",
+    "rtmr3_event": "calimero-rtmr3-v3:<role>:<profile>:<roothash>"
+  },
+  "kms": {
+    "provider": "mero-kms",
+    "attest_endpoint": "/attest",
+    "report_data_layout": {
+      "bytes_0_31": "nonce",
+      "bytes_32_63": "binding_or_default_domain_separator"
+    },
+    "default_binding_hex": "2b035e5f69e1f5ac54d906c2e37c3d412b13dd32360ff0c02b3018ecc26c0a4b",
+    "default_binding_b64": "KwNeX2nh9axU2QbC43w9QSsT3TI2D/DAKzAY7MJsCks="
+  },
+  "policy": {
+    "kms_allowed_tcb_statuses": [
+      "uptodate",
+      "outofdate"
+    ],
+    "kms_allowed_mrtd": [
+      "8fd75eca6224a7adfb22d3c65d41cd0e8ba0e5d9a67d97f084fafa9aa2c1eff61829137cfd58e7e3cdaa7602c58912c5"
+    ],
+    "kms_allowed_rtmr0": [
+      "c203fa63240082a48473c0f64f16d18837d709429fc656c387f37788564adbf865bf7526ee2bbaeea9db225a92d660b8"
+    ],
+    "kms_allowed_rtmr1": [
+      "423189940c93c90db1a28928acc4b35d74d90113bad7997505880c4ee6a831d95ac72bd721c7aa3162efd0a81aa58537"
+    ],
+    "kms_allowed_rtmr2": [
+      "0c22010ea411beb6b6f17da4adf676fc8c2b14dacf634634c23adf48db15f0d6d29d5028dede1e3f86fdf03c735d132e"
+    ],
+    "kms_allowed_rtmr3": [
+      "c7aebbbd2ddd35d1186aa2a8a199d9885d6539879effd19a1bd19d8e68e90b56f0bc36abf22c03708082c9cee7d064e8"
+    ],
+    "node_allowed_tcb_statuses": [
+      "uptodate",
+      "outofdate"
+    ],
+    "node_allowed_mrtd": [
+      "8fd75eca6224a7adfb22d3c65d41cd0e8ba0e5d9a67d97f084fafa9aa2c1eff61829137cfd58e7e3cdaa7602c58912c5"
+    ],
+    "node_allowed_rtmr0": [
+      "dc2cbc157f0b76b45319c898141b398292865849e0f3c98b0fc8f0b38e9f8ac1a5f4f63ea20747b195dd26dfea7f26f4"
+    ],
+    "node_allowed_rtmr1": [
+      "610f75f41e49f7ab69c205cb7cf67a0574fba9031e2d2249978352c1e1c3850b8a17f4ba9db5d318791357ce78e08444"
+    ],
+    "node_allowed_rtmr2": [
+      "7843ddf73d1dbd97825adbe94058db5681ee27ec3f98993e181ef5fe8c679c9e5c13154cbe2d1dbfb95af9dda342e13d"
+    ],
+    "node_allowed_rtmr3": [
+      "8bf7768e7d2bd3498ad99650f13c1076eb01a2f7e624a75f2fda14e048acbf3f62fa37c8a5b6a74fb3e6d31415e763d8"
+    ]
+  },
+  "merod_config_path": "tee.kms.attestation"
+}
