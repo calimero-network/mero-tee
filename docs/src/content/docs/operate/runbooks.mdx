@@ -79,6 +79,12 @@ has the rationale.
 
 </Steps>
 
+<Aside type="caution">
+A firmware first seen by this release is published but not in the image's `PEER_ALLOWED_FIRMWARE`.
+Until a second release is cut, replicas on it cannot join replicas on older firmware, so a cluster spanning both will not fill.
+Firmware that no release has measured is refused until a release measures it.
+</Aside>
+
 <Aside type="note">
 `/health` is a liveness check with one extra field: `clusterRootReady`. A replica
 without the root answers `/get-key` with `503 policy_not_ready`. To confirm a
@@ -682,6 +688,29 @@ their disks, and its DNS record. The root is then gone for good, so
 no copy of an old node disk can ever be opened again. The KMS image itself stays
 published with the release (its measurements are what anyone auditing the
 release checks against); retiring a cluster deletes only the running VMs.
+
+## Retire a firmware pair
+
+A pair does not age out by itself.
+Each release re-lists what it carried, so an old pair stays listed until four newer ones displace it (see [Firmware pairs](/operate/release-pipeline/#firmware-pairs)).
+To retire one:
+
+1. Add the pair to `scripts/release/retired-firmware-pairs.json` and merge that to `master`:
+
+   ```json
+   [{ "mrtd": "<96-hex>", "rtmr0": "<96-hex>" }]
+   ```
+
+   Node and KMS VMs measure different RTMR0 on the same firmware, so list the node pair and the KMS pair separately.
+   A missing or malformed file stops every release run.
+2. Cut a new node release and a new KMS release; one without the other leaves the pair admitted.
+   Their lists, including those baked into the KMS images, leave the pair out.
+   If one of its probes measures a retired pair, the run fails: that firmware is still in the probe's zone, so either wait for Google to replace it there or take the pair off the list.
+3. Deploy that release's KMS cluster and nodes ([Upgrade to a new release](#upgrade-to-a-new-release)).
+   Releases already published keep their own lists.
+   Anything still pinned to an older release (a node, a KMS cluster, a namespace's TEE policy) keeps admitting the pair until it is moved or unpinned.
+
+Keep retired pairs in the file: without its entry, a later release can carry the pair again from an earlier one.
 
 ## Post-release e2e
 

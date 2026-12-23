@@ -6,7 +6,7 @@ set -euo pipefail
 # Usage: extract-node-allowlist.sh <published-mrtds.json> <profile> <out.json>
 #        extract-node-allowlist.sh --check <allowlist.json>
 #
-# --check holds a file already in the six-field shape (the agent allowlist
+# --check holds a file already in the five-field shape (the agent allowlist
 # Release mero-kms stages) to the same rules, and writes nothing.
 #
 # Each value is written verbatim into the measured kms.env, one `KEY=a,b,c`
@@ -15,7 +15,9 @@ set -euo pipefail
 # a line of its own to kms.env (say `ENFORCE_MEASUREMENT_POLICY=false`), and a
 # comma would add an entry the release never measured.
 #
-# * measurements (MRTD, RTMR0-3): exactly 96 hex characters each, anchored to
+# * firmware pairs: 1-MAX_ENTRIES distinct {mrtd, rtmr0} pairs of 96 hex characters
+#   each (scripts/release/firmware-pairs.jq), written as `mrtd:rtmr0,...`;
+# * measurements (RTMR1-3): exactly 96 hex characters each, anchored to
 #   the whole string (`\A`/`\z`): `$` also matches before a trailing newline;
 # * TCB statuses: Intel's names, any case, `Revoked` never, and exactly `uptodate`
 #   or `uptodate` and `outofdate` (scripts/release/tcb-policy.jq);
@@ -24,13 +26,14 @@ set -euo pipefail
 
 MAX_ENTRIES=32
 TCB_RULE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-RULES="every MRTD/RTMR must be 96 hex characters, every TCB status a known non-revoked one, each list 1-${MAX_ENTRIES} long"
+RULES="every firmware pair and RTMR must be 96 hex characters, every TCB status a known non-revoked one, each list 1-${MAX_ENTRIES} long"
 
 well_formed() {
-  jq -e --argjson max "${MAX_ENTRIES}" '
+  jq -e -L "${TCB_RULE_DIR}" --argjson max "${MAX_ENTRIES}" 'include "firmware-pairs";
     def entries: type == "array" and length > 0 and length <= $max and all(.[]; type == "string");
     type == "object"
-    and ([.allowed_mrtd, .allowed_rtmr0, .allowed_rtmr1, .allowed_rtmr2, .allowed_rtmr3]
+    and (.allowed_firmware | firmware_pairs_ok)
+    and ([.allowed_rtmr1, .allowed_rtmr2, .allowed_rtmr3]
          | all(entries and all(.[]; test("\\A[0-9A-Fa-f]{96}\\z"))))
     and (.allowed_tcb_statuses | entries and all(.[]; ascii_downcase | IN(
           "uptodate", "swhardeningneeded", "configurationneeded",
@@ -60,9 +63,12 @@ if ! jq -e -L "${TCB_RULE_DIR}" --arg p "${profile}" 'include "tcb-policy"; tcb_
   exit 1
 fi
 
-jq --arg p "${profile}" '.profiles[$p] | {
-    allowed_tcb_statuses, allowed_mrtd,
-    allowed_rtmr0, allowed_rtmr1, allowed_rtmr2, allowed_rtmr3
+# Pairs retired since the node release was published are not baked.
+jq -L "${TCB_RULE_DIR}" --slurpfile retired "${TCB_RULE_DIR}/retired-firmware-pairs.json" --arg p "${profile}" 'include "firmware-pairs";
+  .profiles[$p] | {
+    allowed_tcb_statuses,
+    allowed_firmware: (node_profile_pairs | if firmware_pairs_ok then unretired($retired) else . end),
+    allowed_rtmr1, allowed_rtmr2, allowed_rtmr3
   }' "${src}" > "${out}.tmp"
 
 if ! well_formed "${out}.tmp"; then

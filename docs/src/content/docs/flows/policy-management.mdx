@@ -36,12 +36,14 @@ image is built, so it is covered by the KMS's own measurements.
   "merod_config_path": "tee.kms.attestation",
   "policy": {
     "kms_allowed_tcb_statuses": ["uptodate", "outofdate"],
+    "kms_allowed_firmware": [{ "mrtd": "<96-hex>", "rtmr0": "<96-hex>" }],
     "kms_allowed_mrtd":  ["<96-hex MRTD>"],
     "kms_allowed_rtmr0": ["<96-hex>"],
     "kms_allowed_rtmr1": ["<96-hex>"],
     "kms_allowed_rtmr2": ["<96-hex>"],
     "kms_allowed_rtmr3": ["<96-hex>"],
     "node_allowed_tcb_statuses": ["uptodate", "outofdate"],
+    "node_allowed_firmware": [{ "mrtd": "<96-hex>", "rtmr0": "<96-hex>" }],
     "node_allowed_mrtd":  ["<96-hex MRTD>"],
     "node_allowed_rtmr0": ["<96-hex>"],
     "node_allowed_rtmr1": ["<96-hex>"],
@@ -56,6 +58,13 @@ image is built, so it is covered by the KMS's own measurements.
   requires them of the KMS's `/attest` quote, and refuses a debug TD.
 - `node_allowed_*` are the node image's measurements, the same values the KMS image
   bakes in.
+- `*_allowed_firmware` lists the `(mrtd, rtmr0)` pairs a quote may have.
+  A quote is admitted only when its MRTD and RTMR0 are one listed pair, never an MRTD from one pair and an RTMR0 from another.
+  A node or KMS list holds up to 4: the release's own measured pair and up to 3 carried from earlier releases (see [Firmware pairs](/operate/release-pipeline/#firmware-pairs)).
+  Pairs do not age out by themselves (see [Retire a firmware pair](/operate/runbooks/#retire-a-firmware-pair)).
+- The legacy `*_allowed_mrtd` and `*_allowed_rtmr0` lists hold the unique values of the pairs in pair order.
+  Readers that know pairs ignore them when the pair list is present.
+  A pair list that is present but malformed is a refusal, not a fallback to the legacy lists.
 - Each measurement is a validated TDX register value — 48 bytes / 96 hex characters,
   normalized to lowercase without a `0x` prefix. The TCB lists are declared release
   inputs, not readings (see the [release pipeline](/operate/release-pipeline/)), and
@@ -67,8 +76,8 @@ image is built, so it is covered by the KMS's own measurements.
 
 :::note
 An empty allowlist means "reject", not "allow anything". At startup, when enforcement is
-on, the KMS requires a non-empty allowlist for TCB status and for every one of MRTD and
-RTMR0–3 — otherwise it refuses to start. A misconfigured or empty policy fails closed.
+on, the KMS requires a non-empty allowlist for TCB status, for the firmware pairs and for every one of
+RTMR1–3, otherwise it refuses to start. A misconfigured or empty policy fails closed.
 :::
 
 ## TCB strictness
@@ -123,11 +132,13 @@ There is exactly one source, fixed at build time:
    (`kms_node_policy_file` → `/etc/mero-kms/kms.env`). The `mero-kms` role asserts the
    same shapes, for the agent allowlist too.
 3. At startup the KMS reads `ALLOWED_TCB_STATUSES` / `ALLOWED_FIRMWARE` /
-   `ALLOWED_RTMR1..3` / `PEER_ALLOWED_FIRMWARE` (and, on a KMS that serves agents,
-   `AGENT_ALLOWED_FIRMWARE` / `AGENT_ALLOWED_RTMR1..3` from `kms_agent_policy_file`) from that baked environment
-   and validates them. There is no
-   runtime fetch, no signature to check, no degraded mode and no override: changing the
-   allowlist means building a new KMS image, which the running cluster refuses to join.
+   `ALLOWED_RTMR1..3` (and, on a KMS that serves agents, `AGENT_ALLOWED_FIRMWARE` /
+   `AGENT_ALLOWED_RTMR1..3` from `kms_agent_policy_file`) from that baked environment
+   and validates them.
+   `ALLOWED_FIRMWARE` is `mrtd:rtmr0,mrtd:rtmr0`.
+   `PEER_ALLOWED_FIRMWARE`, optional, lists the KMS firmware pairs a joining replica may have besides the replica's own.
+   There is no runtime fetch, no signature to check, no degraded mode and no override.
+   Changing the allowlist means building a new KMS image, which the running cluster refuses to join.
 
 See [Config Reference](/operate/config-reference/) for the full environment surface.
 
@@ -139,8 +150,7 @@ values against its baked allowlists (published as `node_allowed_*`):
 
 ```text
 tcb_status ∈ allowed_tcb_statuses      else 403 tcb_status_rejected
-mrtd       ∈ node_allowed_mrtd         \
-rtmr0      ∈ node_allowed_rtmr0         |
+(mrtd, rtmr0) ∈ node_allowed_firmware  |  as one pair
 rtmr1      ∈ node_allowed_rtmr1         |  any miss => 403 measurement_policy_rejected
 rtmr2      ∈ node_allowed_rtmr2         |
 rtmr3      ∈ node_allowed_rtmr3         /

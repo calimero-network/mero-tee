@@ -75,7 +75,7 @@ const MEANINGS = {
   kms:
     'This node accepted keys only from a KMS whose quote matched the signed mero-kms release policy. Its own quote commits to the KMS it accepted, and this verifier checks that KMS’s measurements against the policy the release published.',
   measure:
-    'MRTD and RTMR0–3 record the firmware, boot path, kernel, command line and image profile that booted. All five must equal values the release published.',
+    'MRTD and RTMR0–3 record the firmware, boot path, kernel, command line and image profile that booted. All five must equal values the release published, MRTD and RTMR0 as one published pair.',
   tcb: 'Intel’s assessment of the platform’s firmware and microcode patch level. Shown for reference: this verifier does not fail on it.',
 };
 
@@ -104,7 +104,11 @@ function measurementCheck({ quoteRtmrs, policiesByProfile, policyError, tagToUse
     || closestProfile(quoteRtmrs, policiesByProfile, policyKind);
   const registers = compareRegisters(quoteRtmrs, policiesByProfile[profile], policyKind);
   const pass = full.length > 0;
-  const mismatched = registers.filter((r) => !r.match).map((r) => r.reg.toUpperCase());
+  const mismatched = registers.filter((r) => !r.match && !r.unpaired).map((r) => r.reg.toUpperCase());
+  const problems = [
+    registers.some((r) => r.unpaired) && `MRTD and RTMR0 are not one firmware pair in the ${label} ${tagToUse}`,
+    mismatched.length && `${mismatched.join(', ')} ${mismatched.length === 1 ? 'is' : 'are'} not in the ${label} ${tagToUse}`,
+  ].filter(Boolean);
   const scope = selectedProfile ? `the ${selectedProfile} profile` : 'any profile';
   return {
     comparison: { profile, registers, matched: pass, tag: tagToUse },
@@ -112,7 +116,7 @@ function measurementCheck({ quoteRtmrs, policiesByProfile, policyError, tagToUse
       title: `Software matches release ${tagToUse}`,
       result: pass
         ? `Matches the ${label} ${tagToUse} for ${full.join(', ')}`
-        : `${mismatched.join(', ')} ${mismatched.length === 1 ? 'is' : 'are'} not in the ${label} ${tagToUse} for ${scope}`,
+        : `${problems.join(' and ')} for ${scope}`,
       registers,
       profile,
     }),

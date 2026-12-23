@@ -260,7 +260,7 @@ done
 echo stub > "${work}/mero-kms"
 kms_policy="${work}/kms-policy.json"
 # The role takes only 96-hex measurements (see kms-node-allowlist-test.sh).
-jq -n '{allowed_tcb_statuses: ["UpToDate"]}
+jq -n '{allowed_tcb_statuses: ["UpToDate"], allowed_firmware: [{mrtd: ("a" * 96), rtmr0: ("b" * 96)}]}
   + ([["mrtd", "a"], ["rtmr0", "b"], ["rtmr1", "c"], ["rtmr2", "d"], ["rtmr3", "e"]]
      | map({key: "allowed_\(.[0])", value: [.[1] * 96]}) | from_entries)' > "${kms_policy}"
 kms_render() {
@@ -275,6 +275,7 @@ for path in etc/mero-kms/kms.env etc/systemd/system/mero-kms.service usr/local/b
   [[ -e "${work}/kms/${path}" ]] || fail "KMS playbook: ${path} not rendered"
 done
 grep -q '^ALLOWED_RTMR3=e\{96\}$' "${work}/kms/etc/mero-kms/kms.env" || fail "the node allowlist is not in kms.env"
+grep -q '^ALLOWED_FIRMWARE=a\{96\}:b\{96\}$' "${work}/kms/etc/mero-kms/kms.env" || fail "the node firmware pairs are not in kms.env"
 jq '.allowed_rtmr3 = []' "${kms_policy}" > "${work}/kms-empty.json"
 if kms_render kms-empty "${work}/kms-empty.json" >/dev/null 2>&1; then
   fail "a KMS image with an empty RTMR3 allowlist rendered"

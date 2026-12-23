@@ -245,15 +245,22 @@ jq --arg profile "${PROFILE}" --arg shape "${VM_MACHINE_TYPE}" '{
     machine_type: $shape,
     rtmr3_extends: "calimero-inference-config-v1",
     allowed_tcb_statuses: .policy.allowed_tcb_statuses,
+    # One booted VM: its single MRTD and RTMR0 are the one firmware pair it saw.
+    allowed_firmware: (if (.policy.allowed_mrtd | length) == 1 and (.policy.allowed_rtmr0 | length) == 1
+      then [{mrtd: .policy.allowed_mrtd[0], rtmr0: .policy.allowed_rtmr0[0]}]
+      else error("expected one MRTD and one RTMR0 from one VM") end),
     allowed_mrtd: .policy.allowed_mrtd,
     allowed_rtmr0: .policy.allowed_rtmr0,
     allowed_rtmr1: .policy.allowed_rtmr1,
     allowed_rtmr2: .policy.allowed_rtmr2,
     allowed_rtmr3: .policy.allowed_rtmr3
   }' "${OUT_DIR}/inference-measurements.json" >"${policy}"
-jq -e '[.allowed_tcb_statuses, .allowed_mrtd, .allowed_rtmr0, .allowed_rtmr1, .allowed_rtmr2, .allowed_rtmr3]
+jq -e '[.allowed_tcb_statuses, .allowed_firmware, .allowed_mrtd, .allowed_rtmr0, .allowed_rtmr1, .allowed_rtmr2, .allowed_rtmr3]
   | all(type == "array" and length > 0)' "${policy}" >/dev/null \
   || { echo "::error::the inference policy is incomplete: $(cat "${policy}")"; exit 1; }
+jq -e -L "${script_dir}/.." --slurpfile retired "${script_dir}/../retired-firmware-pairs.json" \
+  'include "firmware-pairs"; .allowed_firmware | unretired($retired) == .' "${policy}" >/dev/null \
+  || { rm -f "${policy}"; echo "::error::the inference probe measured a retired firmware pair, or retired-firmware-pairs.json is unreadable"; exit 1; }
 
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   {
