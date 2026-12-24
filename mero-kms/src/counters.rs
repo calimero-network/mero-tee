@@ -32,6 +32,7 @@
 //! any case.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -43,6 +44,7 @@ use tracing::{info, warn};
 
 use crate::backend::TdxBackend;
 use crate::handlers::errors::ServiceError;
+use crate::peers::Peers;
 
 /// Clusters one replica keeps counters for.
 pub(crate) const MAX_COUNTER_CLUSTERS: usize = 10_000;
@@ -55,7 +57,12 @@ pub(crate) const PEER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Largest counter answer a replica reads from another (a whole map, on sync).
 pub(crate) const MAX_COUNTER_ANSWER_BYTES: usize = 64 * 1024 * 1024;
 /// How long after the root was made a joiner may still become ready in genesis.
-pub(crate) const GENESIS_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// Longer than a deployer takes to replace replicas that fail to join. Only the
+/// replicas a joiner hears are asked whether the cluster has formed.
+pub(crate) const GENESIS_WINDOW: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// Pause between reads that check the counters, once one has worked.
+const READ_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 const READ_DOMAIN: &[u8] = b"mero-kms/counters/read/v1";
 const MERGE_DOMAIN: &[u8] = b"mero-kms/counters/merge/v1";
@@ -109,6 +116,17 @@ fn merge_map(into: &mut CounterMap, from: &CounterMap) -> Result<(), ServiceErro
     Ok(())
 }
 
+/// `merge_map`, leaving out each cluster that is refused.
+#[expect(clippy::unnecessary_wraps, reason = "used in place of merge_map")]
+fn merge_what_fits(into: &mut CounterMap, from: &CounterMap) -> Result<(), ServiceError> {
+    for (path, counters) in from {
+        if let Err(e) = merge_cluster(into, path, counters) {
+            warn!(%path, "Did not merge a cluster's counters: {e}");
+        }
+    }
+    Ok(())
+}
+
 fn merge_cluster(
     into: &mut CounterMap,
     path: &str,
@@ -151,6 +169,18 @@ impl Inner {
             .filter(|left| !left.is_zero())
     }
 
+    /// One cluster's counters, or all of them.
+    fn held(&self, key_path: Option<&str>) -> CounterMap {
+        match key_path {
+            Some(path) => self
+                .map
+                .get(path)
+                .map(|c| CounterMap::from([(path.to_owned(), c.clone())]))
+                .unwrap_or_default(),
+            None => self.map.clone(),
+        }
+    }
+
     fn learn_formed(&mut self) {
         if !self.formed {
             self.formed = true;
@@ -163,8 +193,10 @@ impl Inner {
 pub(crate) struct Counters {
     replica_id: [u8; 16],
     replicas: usize,
-    peers: Vec<String>,
+    peers: Peers,
     client: reqwest::Client,
+    /// Whether this replica's last read check reached a majority.
+    readable: AtomicBool,
     inner: Mutex<Inner>,
 }
 
@@ -249,8 +281,8 @@ struct Answer {
 }
 
 impl Counters {
-    /// `replicas` is `MERO_KMS_REPLICAS`; `peers` the other replicas' base URLs.
-    pub(crate) fn new(replicas: usize, peers: Vec<String>) -> Self {
+    /// `replicas` is `MERO_KMS_REPLICAS`; `peers` the other replicas (this one may be among them).
+    pub(crate) fn new(replicas: usize, peers: Peers) -> Self {
         Self {
             replica_id: rand::random(),
             replicas: replicas.max(1),
@@ -260,6 +292,7 @@ impl Counters {
                 .build()
                 // SAFETY: a client with only a timeout set always builds.
                 .expect("a reqwest client with a timeout always builds"),
+            readable: AtomicBool::new(false),
             inner: Mutex::new(Inner {
                 map: CounterMap::new(),
                 ready: false,
@@ -288,12 +321,36 @@ impl Counters {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    pub(crate) fn replicas(&self) -> u64 {
+        self.replicas as u64
+    }
+
     fn majority(&self) -> usize {
         self.replicas / 2 + 1
     }
 
     pub(crate) fn is_ready(&self) -> bool {
         self.lock().ready
+    }
+
+    pub(crate) fn is_readable(&self) -> bool {
+        self.readable.load(Ordering::Relaxed)
+    }
+
+    /// Merge every counter a majority holds, and keep whether it worked. A
+    /// replica synced before the others could reach it: this brings it the
+    /// writes in between. The first check to hear every replica also forms the
+    /// cluster.
+    pub(crate) async fn check_read(&self, backend: &TdxBackend) -> bool {
+        let result = self.majority_view(backend, None).await;
+        let works = result.is_ok();
+        if self.readable.swap(works, Ordering::Relaxed) != works {
+            match result {
+                Ok(_) => info!("The counters can be read"),
+                Err(e) => warn!("The counters can no longer be read: {e}"),
+            }
+        }
+        works
     }
 
     fn require_ready(&self) -> Result<(), ServiceError> {
@@ -317,14 +374,7 @@ impl Counters {
         if body.formed {
             inner.learn_formed();
         }
-        let counters = match &body.key_path {
-            Some(path) => inner
-                .map
-                .get(path)
-                .map(|c| CounterMap::from([(path.clone(), c.clone())]))
-                .unwrap_or_default(),
-            None => inner.map.clone(),
-        };
+        let counters = inner.held(body.key_path.as_deref());
         let answer = self.answer_body(&inner, body.nonce_b64, counters);
         drop(inner);
         sign(&*key, ANSWER_DOMAIN, &answer)
@@ -373,7 +423,7 @@ impl Counters {
         signed: &Signed,
     ) -> Result<Vec<Answer>, ServiceError> {
         let key = backend.counters_key()?;
-        let calls = self.peers.iter().map(|peer| {
+        let calls = self.peers.addresses().await.into_iter().map(|peer| {
             let url = format!("{}/{path}", peer.trim_end_matches('/'));
             let client = self.client.clone();
             let signed = signed.clone();
@@ -448,12 +498,22 @@ impl Counters {
         backend: &TdxBackend,
         key_path: &str,
     ) -> Result<ClusterCounters, ServiceError> {
+        let mut view = self.majority_view(backend, Some(key_path)).await?;
+        Ok(view.remove(key_path).unwrap_or_default())
+    }
+
+    /// `key_path`'s counters, or every cluster's, as a majority holds them.
+    async fn majority_view(
+        &self,
+        backend: &TdxBackend,
+        key_path: Option<&str>,
+    ) -> Result<CounterMap, ServiceError> {
         self.require_ready()?;
-        let mut view = self.lock().map.get(key_path).cloned().unwrap_or_default();
+        let mut view = self.lock().held(key_path);
         if self.replicas == 1 {
             return Ok(view);
         }
-        let (nonce_b64, signed) = self.read_request(backend, Some(key_path))?;
+        let (nonce_b64, signed) = self.read_request(backend, key_path)?;
         let answers = self
             .round(backend, "cluster/counters/read", &nonce_b64, &signed)
             .await?;
@@ -479,13 +539,16 @@ impl Counters {
                 self.majority()
             )));
         }
+        // One cluster past its limit must not keep the others from catching up.
+        let merge = match key_path {
+            Some(_) => merge_map,
+            None => merge_what_fits,
+        };
         for answer in ready {
-            if let Some(theirs) = answer.counters.get(key_path) {
-                view.merge(theirs)?;
-            }
+            merge(&mut view, &answer.counters)?;
         }
         // Keep what the majority knew: a later read here starts from it.
-        let _ = merge_cluster(&mut self.lock().map, key_path, &view)?;
+        merge(&mut self.lock().map, &view)?;
         Ok(view)
     }
 
@@ -626,6 +689,11 @@ impl Counters {
     }
 
     #[cfg(test)]
+    pub(crate) fn hold(&self, key_path: &str, counters: ClusterCounters) {
+        let _ = self.lock().map.insert(key_path.to_owned(), counters);
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_formed(&self) -> bool {
         self.lock().formed
     }
@@ -661,6 +729,18 @@ pub(crate) async fn sync_until_ready(
             Err(e) => warn!("Counter sync failed: {e}"),
         }
         tokio::time::sleep(retry).await;
+    }
+}
+
+/// Keep `countersReadable` current for as long as the replica runs.
+pub(crate) async fn watch_reads(
+    counters: Arc<Counters>,
+    backend: Arc<TdxBackend>,
+    retry: Duration,
+) {
+    loop {
+        let works = counters.check_read(&backend).await;
+        tokio::time::sleep(if works { READ_CHECK_INTERVAL } else { retry }).await;
     }
 }
 
@@ -724,6 +804,23 @@ mod tests {
     }
 
     #[test]
+    fn a_cluster_past_its_limit_does_not_hold_back_the_others() {
+        let nodes = |range: std::ops::Range<u64>| ClusterCounters {
+            epoch: 0,
+            nodes: range.map(|node| (node, entry(0, 1))).collect(),
+        };
+        let limit = MAX_COUNTER_NODES_PER_CLUSTER as u64;
+        let mut mine = CounterMap::from([("a".to_owned(), nodes(0..limit))]);
+        let theirs = CounterMap::from([
+            ("a".to_owned(), nodes(1..limit + 1)),
+            ("b".to_owned(), nodes(0..1)),
+        ]);
+        merge_what_fits(&mut mine, &theirs).unwrap();
+        assert_eq!(mine["a"], nodes(0..limit), "refused whole");
+        assert_eq!(mine["b"], nodes(0..1));
+    }
+
+    #[test]
     fn a_message_under_another_key_or_domain_is_refused() {
         let body = ReadBody {
             nonce_b64: "n".to_owned(),
@@ -746,13 +843,13 @@ mod tests {
 
     #[test]
     fn a_joiner_is_not_ready_and_a_bootstrap_replica_is() {
-        let joiner = Counters::new(3, Vec::new());
+        let joiner = Counters::new(3, Peers::default());
         assert!(!joiner.is_ready());
-        let first = Counters::new(3, Vec::new());
+        let first = Counters::new(3, Peers::default());
         first.bootstrap();
         assert!(first.is_ready());
         assert!(!first.is_formed(), "three replicas: not formed alone");
-        let single = Counters::new(1, Vec::new());
+        let single = Counters::new(1, Peers::default());
         single.bootstrap();
         assert!(single.is_formed());
     }

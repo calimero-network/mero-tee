@@ -31,7 +31,7 @@ Registered in `mero-kms/src/handlers/mod.rs`:
 | `POST /get-key` | `{ challengeId, quoteB64, peerId, peerPublicKeyB64, signatureB64, sealToB64 }` | `{ sealedKeyB64, sealNonceB64 }` |
 | `POST /attest` | `{ nonceB64, bindingB64?, transportKey?, eventLog? }` | `{ quoteB64, reportDataHex, transportPublicKeyB64?, eventLogB64? }` |
 | `POST /cluster/nonce` | — | a nonce for a joining replica |
-| `POST /cluster/join` | the joiner's quote and one-time public key | the root sealed to that key, plus the giver's own quote |
+| `POST /cluster/join` | the joiner's quote, one-time public key and replica count | the root sealed to that key, plus the giver's own quote |
 
 :::note
 `/health` is a liveness probe — it returns 200 whether or not the replica holds
@@ -61,8 +61,9 @@ exchange step by step; [trust model](/understand/trust-model/) covers the checks
 Everything that decides what the KMS releases keys to — the node allowlist, the
 profile, the listen port — is baked into the image (`/etc/mero-kms/kms.env`) and
 so into its measurements. There is no runtime policy fetch. The only inputs from
-outside are two instance-metadata keys, `kms-bootstrap` and `kms-peers`, which
-decide only whether a replica generates the root or joins, and from whom. The full
+outside are three instance-metadata keys, `kms-bootstrap`, `kms-peers` and `kms-replicas`,
+which decide whether a replica generates the root or joins, from whom, and how
+many replicas the cluster counts. The full
 variable table is in the [config reference](/operate/config-reference/).
 
 :::caution[Mock attestation is a build-time feature]

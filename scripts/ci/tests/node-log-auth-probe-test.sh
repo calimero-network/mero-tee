@@ -317,17 +317,19 @@ run_vm_probe() {
     OUT_DIR="${SB}/vm-out" PROVISION_MODE=skip "$@" bash "${script}") > "${SB}/vm.out" 2>&1 || true
   grep -m1 '^compute instances create ' "${SB}/vm-calls" || true
 }
-probe="scripts/release/kms/run-cluster-probe.sh|kms-bootstrap=true"
-script="${REPO_ROOT}/${probe%%|*}" base="${probe#*|}"
+probe="scripts/release/kms/run-cluster-probe.sh"
+script="${REPO_ROOT}/${probe}"
+joiner() { echo "http://probe-debug-1-1-b$1.z.c.p.internal:8080"; }
+base="^;^kms-bootstrap=true;kms-replicas=2;kms-peers=$(joiner 1),$(joiner 2),$(joiner 3)"
 create="$(run_vm_probe "${script}")"
 [[ "${create}" == *"--metadata ${base} "* ]] \
-  || fail "${probe%%|*} changed its VM's metadata without the check: ${create} $(cat "${SB}/vm.out")"
+  || fail "${probe} changed its VM's metadata without the check: ${create} $(cat "${SB}/vm.out")"
 create="$(run_vm_probe "${script}" LOGS_ENDPOINT=http://10.0.0.5:9200 OBSERVABILITY_TOKEN_FILE="${SB}/obs-token")"
-[[ "${create}" == *"--metadata ${base},logs-endpoint=http://10.0.0.5:9200,observability-token=abc123 "* ]] \
-  || fail "${probe%%|*} did not give its VM the two log keys: ${create} $(cat "${SB}/vm.out")"
+[[ "${create}" == *"--metadata ${base};logs-endpoint=http://10.0.0.5:9200;observability-token=abc123 "* ]] \
+  || fail "${probe} did not give its VM the two log keys: ${create} $(cat "${SB}/vm.out")"
 run_vm_probe "${script}" LOGS_ENDPOINT=http://10.0.0.5:9200 >/dev/null
-[[ ! -s "${SB}/vm-calls" ]] || fail "${probe%%|*} touched GCP with a half-set log-auth check: $(cat "${SB}/vm-calls")"
-echo "ok   ${probe%%|*} passes the log keys to its VM, and only when asked"
+[[ ! -s "${SB}/vm-calls" ]] || fail "${probe} touched GCP with a half-set log-auth check: $(cat "${SB}/vm-calls")"
+echo "ok   ${probe} passes the log keys to its VM, and only when asked"
 
 # The KMS release names its receivers kms-attest-rcv-<profile>-<run>-<attempt>.
 # The longest must be a valid GCE name, and the node release's sweep must catch

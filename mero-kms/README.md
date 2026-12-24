@@ -17,12 +17,12 @@ replaced by a new VM that joins its peers. See the [design](../docs/design/gcp-t
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/health` | `{"status":"alive","service":"mero-kms","clusterRootReady":bool,"countersReady":bool}`, plus `lastJoinError` while a joining replica has no root and `lastJoinRefusal` once a replica has refused a join |
+| `GET` | `/health` | `{"status":"alive","service":"mero-kms","clusterRootReady":bool,"countersReady":bool,"countersReadable":bool}`, plus `lastJoinError` while a joining replica has no root and `lastJoinRefusal` once a replica has refused a join |
 | `POST` | `/challenge` | Issue a challenge for a peer (503 until the replica holds the root) |
 | `POST` | `/get-key` | Verify the challenge, signature and attestation, and release the node's key |
 | `POST` | `/attest` | KMS self-attestation: a quote over the caller's nonce, optionally reporting the transport key (`transportKey`) and the CCEL event log (`eventLog`) |
 | `POST` | `/cluster/nonce` | Single-use nonce for a replica joining the cluster |
-| `POST` | `/cluster/join` | Give the root to a replica with exactly this replica's measurements |
+| `POST` | `/cluster/join` | Give the root to a replica with exactly this replica's measurements and replica count |
 | `POST` | `/rollback/raise` | Raise a node's rollback counter (MACed under the session key its v2 release sealed) |
 | `POST` | `/rollback/reset` | Force a node's counter down to its store's (merod `--accept-rollback`); one epoch up |
 | `POST` | `/cluster/counters/read` | Another replica reads counters (MACed under a root-derived key) |
@@ -61,16 +61,17 @@ at least one allowed value. See `src/config/mod.rs` for the full table.
 | `PEER_ALLOWED_FIRMWARE` | — | Optional `mrtd:rtmr0` pairs a joining replica may have besides this replica's own; its RTMR1–3 must still equal this replica's |
 | `MERO_KMS_REQUIRE_SEALED_KEY_RELEASE` | `true` | Refuse `/get-key` requests without `sealToB64` |
 | `MERO_KMS_BOOTSTRAP` | `false` | Generate the cluster root (exactly one replica, once) |
-| `MERO_KMS_PEERS` | — | Comma-separated base URLs of replicas to join from; required unless bootstrapping |
+| `MERO_KMS_PEERS` | — | Comma-separated base URLs of the other replicas; required unless bootstrapping. An `http` name stands for every address behind it, looked up on each use |
 | `MERO_KMS_JOIN_RETRY_SECS` | `10` | Pause between rounds of join attempts (and of counter syncs) |
-| `MERO_KMS_REPLICAS` | `1` | Replicas in the cluster; a rollback counter is acknowledged once a majority hold it. More than 1 needs `MERO_KMS_PEERS` (the other replicas) on every replica, the bootstrapping one included. Bake it into `kms.env` |
+| `MERO_KMS_REPLICAS` | `1` | Replicas in the cluster; a rollback counter is acknowledged once a majority hold it. More than 1 needs `MERO_KMS_PEERS` on every replica, the bootstrapping one included. `kms-init` sets it from `kms-replicas` metadata |
 | `CHALLENGE_TTL_SECS` | `60` | Lifetime of a challenge |
 | `MAX_CONSUMED_CHALLENGES` | `10000` | Used, unexpired challenges one replica remembers; `/get-key` answers 429 when full |
 | `CORS_ALLOWED_ORIGINS` | — | Comma-separated CORS origins; CORS is off when unset |
 | `ACCEPT_MOCK_ATTESTATION` | `false` | Only with the `mock-attestation` feature: accept mock quotes. Never in production |
 
-On a KMS VM, `kms-init.sh` sets `MERO_KMS_BOOTSTRAP` and `MERO_KMS_PEERS` from the
-`kms-bootstrap` and `kms-peers` instance metadata.
+On a KMS VM, `kms-init.sh` sets `MERO_KMS_BOOTSTRAP`, `MERO_KMS_PEERS` and
+`MERO_KMS_REPLICAS` from the `kms-bootstrap`, `kms-peers` and `kms-replicas`
+instance metadata.
 
 **Sealed key release.** A key is never meant to cross the wire in the clear: TLS
 ends wherever the node's `kms-url` points, which is operator-written metadata, so a
@@ -115,12 +116,31 @@ refuses to start on a store below it (core `docs/specs/rollback-protection.md`).
   majority of ready replicas' counters. While a cluster is brought up, the
   bootstrap replica starts ready in *genesis*, and a joiner that hears only empty
   genesis replicas joins it; genesis ends once one round hears every replica
-  ready (needed before the first write), and 10 minutes after the root was made.
+  ready (needed before the first write), and 2 hours after the root was made.
   Limits: `MAX_COUNTER_CLUSTERS` (10 000), `MAX_COUNTER_NODES_PER_CLUSTER` (1024),
   `MAX_REPLICAS` (15).
-- **Not yet in the image:** `kms.env` does not set `MERO_KMS_REPLICAS`, so each
-  replica keeps counters of its own, which a load balancer makes meaningless. Set
-  it (and `kms-peers` on the bootstrap replica) before nodes rely on counters.
+- **Replica count:** `kms-init` sets `MERO_KMS_REPLICAS` from the `kms-replicas`
+  metadata, the same value on every replica. Without it each replica would keep
+  counters of its own, which a load balancer makes meaningless.
+- **Finding the others:** every replica must reach a majority for as long as it
+  runs, and replicas are replaced, so give each one, the bootstrap replica
+  included, the same `kms-peers`: one `http` name whose A record holds every ready
+  replica. The name is looked up for each request, and a replica that finds
+  itself behind it counts once. A fixed list of addresses goes stale.
+- **`countersReadable`** on `/health` is whether this replica's last check reached
+  a majority. The check runs every 30 seconds and merges every counter that majority
+  holds, so a replica catches up on writes made before the others could reach it.
+  Retire a working replica only once its replacement has been behind the name for
+  two minutes and reports `true`. Send nodes to a new cluster only once every
+  replica reports it `true`.
+- **Trust:** the count and the peers are instance metadata. A replica gives the
+  root only to a joiner whose quote carries the giver's own count, so every replica
+  of a cluster has the count its first one was given, and changing it on a VM only
+  keeps that VM out. Whoever runs the VMs can still create the cluster with a count
+  of 1, run more genuine replicas than the count and split them, or, within two
+  hours of the first replica's start, replace replicas while cutting off one that
+  never heard the cluster form, and have a stale counter answered. Counters stop a rollback by the host
+  of a node, not by the host of the KMS.
 - What `/rollback/*` logs: raises at DEBUG, a forced rollback as `Forced a
   rollback` (WARN) with the peer, node, mark and epoch; refusals as `Refused a
   rollback call: <reason>`. Never the session key.

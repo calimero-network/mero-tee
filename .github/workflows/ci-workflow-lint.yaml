@@ -283,6 +283,13 @@ jobs:
         shell: bash
         run: scripts/ci/tests/init-rtmr3-test.sh
 
+      # kms-init writes MERO_KMS_REPLICAS from the kms-replicas metadata and
+      # stops the boot on a missing (with kms-peers) or out-of-range value.
+      - name: Check kms-init takes kms-replicas
+        id: kms_init_replicas_test
+        shell: bash
+        run: scripts/ci/tests/kms-init-replicas-test.sh
+
       # inference-init against stubs: measure-only extends RTMR3 with the image
       # alone; a model's configuration is measured as its second event; code
       # from a repository, a moving revision, an open gate or weights that do
@@ -533,6 +540,7 @@ jobs:
             --checks-line "- merod help probes do not race grep -q under pipefail: ${{ steps.help_probe_test.outcome }}" \
             --checks-line "- data disk encrypted, never reformatted: ${{ steps.disk_encryption_test.outcome }}" \
             --checks-line "- init scripts extend RTMR3 (v3): ${{ steps.init_rtmr3_test.outcome }}" \
+            --checks-line "- kms-init takes kms-replicas: ${{ steps.kms_init_replicas_test.outcome }}" \
             --checks-line "- vmagent node identity labels: ${{ steps.vmagent_identity_test.outcome }}" \
             --checks-line "- vmagent scrape jobs per node kind: ${{ steps.vmagent_scrape_jobs_test.outcome }}" \
             --checks-line "- vector image profile field: ${{ steps.vector_profile_test.outcome }}" \
