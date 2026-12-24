@@ -476,7 +476,8 @@ script (`ansible/roles/merotee/templates/calimero-init.sh.j2`) runs, in order:
 8. **Start services.** It `daemon-reload`s, then enables and non-blocking-starts
    `traefik` (already running if the gate started it), and `merod` when it is configured. `merod.service` runs
    `merod --home /mnt/data/merod --node default run` with
-   `MEROD_LISTEN=127.0.0.1:2528`; merod fetches its storage key from mero-kms
+   `MEROD_LISTEN=127.0.0.1:2528` and an open-files limit of 524,288
+   (`LimitNOFILE`); merod fetches its storage key from mero-kms
    before it opens its store.
 
 </Steps>

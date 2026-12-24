@@ -247,12 +247,22 @@
         Environment=MEROD_METRICS_LISTEN=127.0.0.1:9464
         ExecStart=/usr/local/bin/merod --home /mnt/data/merod --node default run
         Restart=always
+        # The open-files limit merod starts with.
+        LimitNOFILE=524288
         # A core dump of merod holds its storage key and every app's state.
         LimitCORE=0
 
         [Install]
         WantedBy=multi-user.target
     dest: /etc/systemd/system/merod.service
+
+# The range starts above every port a service of the image listens on.
+- name: Widen the range of source ports
+  copy:
+    content: |
+      net.ipv4.ip_local_port_range=10240 65535
+    dest: /etc/sysctl.d/60-calimero-ports.conf
+    mode: "0644"
 
 # --- Nothing secret persists on the boot disk -------------------------------
 #

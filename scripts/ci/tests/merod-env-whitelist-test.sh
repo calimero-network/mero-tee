@@ -78,11 +78,12 @@ PROFILES = ("locked-read-only", "debug-read-only", "debug")
 # The merod.service unit, directive by directive.
 UNIT_DIRECTIVES = {
     "Unit": {"Description", "Requires", "After"},
-    "Service": {"EnvironmentFile", "Environment", "ExecStart", "Restart", "LimitCORE"},
+    "Service": {"EnvironmentFile", "Environment", "ExecStart", "Restart", "LimitCORE", "LimitNOFILE"},
     "Install": {"WantedBy"},
 }
 UNIT_ENVIRONMENT = {"MEROD_LISTEN=127.0.0.1:2528", "MEROD_METRICS_LISTEN=127.0.0.1:9464"}
 UNIT_ENVIRONMENT_FILE = "-/etc/calimero/merod.env"
+UNIT_LIMITS = {"LimitNOFILE": "524288", "LimitCORE": "0"}
 UNIT_EXEC_START = "/usr/local/bin/merod --home /mnt/data/merod --node default run"
 DROPIN_DIR = "/run/systemd/system/merod.service.d"
 DROPIN_WRITE = (
@@ -220,6 +221,7 @@ if len(units) != 1 or units[0][0] not in ("copy", "ansible.builtin.copy") or "co
 else:
     section = None
     envs = set()
+    limits = {}
     for n, raw in enumerate(units[0][1]["content"].splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith(("#", ";")):
@@ -246,6 +248,10 @@ else:
             finding(f"merod.service:{n}: EnvironmentFile={value}, expected {UNIT_ENVIRONMENT_FILE}")
         elif key == "ExecStart" and value != UNIT_EXEC_START:
             finding(f"merod.service:{n}: ExecStart={value}, expected {UNIT_EXEC_START}")
+        elif key in UNIT_LIMITS:
+            limits[key] = value
+    if limits != UNIT_LIMITS:
+        finding(f"merod.service sets {limits}, expected {UNIT_LIMITS}")
 
 if findings:
     for f in findings:
@@ -322,5 +328,11 @@ mutate unit-exec-start-flag tasks \
 mutate unit-environment-file tasks \
   "s.replace('EnvironmentFile=-/etc/calimero/merod.env', 'EnvironmentFile=-/etc/calimero/merod.env\\n        EnvironmentFile=-/mnt/data/extra.env', 1)" \
   "EnvironmentFile=-/mnt/data/extra.env"
+mutate unit-no-file-limit tasks \
+  "s.replace('        LimitNOFILE=524288\\n', '', 1)" \
+  "merod.service sets {'LimitCORE': '0'}"
+mutate unit-file-limit tasks \
+  "s.replace('LimitNOFILE=524288', 'LimitNOFILE=65536', 1)" \
+  "'LimitNOFILE': '65536'"
 
 echo "PASS: merod.env and merod.service carry only whitelisted keys, on every profile"
