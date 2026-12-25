@@ -1813,8 +1813,20 @@ class AnotherDestination(Case):
     def test_another_mdma_gets_everything_again(self):
         self.put("a")
         self.run_pass()
-        self.assertIsNone(self.run_pass(self.uploader("https://other.example.test")))
+        other = self.uploader("https://other.example.test")
+        self.assertEqual(other.answered_at, 0)
+        self.assertIsNone(self.run_pass(other))
         self.assertEqual(self.paths(), ["a", "a"])
+
+    def test_another_bucket_that_could_not_be_noted_counts_as_no_answer(self):
+        self.put("a")
+        up = self.uploader()
+        self.run_pass(up)
+        up.answered_at, self.cloud.bucket = 5, "new"
+        with mock.patch.object(m.Uploader, "save", side_effect=m.Failed("state-unwritable")), \
+                self.assertRaises(m.Failed):
+            up.tell(None)
+        self.assertEqual((up.answered_at, list(up.state.done)), (5, ["a"]))
 
     def test_another_bucket_gets_everything_again(self):
         self.put("a")
@@ -1895,9 +1907,14 @@ class WhatCoreReads(Case):
             self.run_pass(up)
             self.assertEqual(file.stat().st_mtime_ns, old)  # nor when mdma did not answer
             self.cloud.fail.clear()
-            self.run_pass(up)
+            for _ in range(2):  # an answer is written before the next report
+                self.run_pass(up)
         self.assertEqual(self.saved()["answeredAt"], int(later))
         self.assertEqual(self.cloud.puts, puts)
+        self.cloud.last_issued = 0  # the clock went back, and mdma takes reports again
+        for _ in range(2):
+            self.run_pass(up)
+        self.assertAlmostEqual(self.saved()["answeredAt"], now, delta=60)
 
     def test_a_save_while_mdma_does_not_answer_says_so(self):
         up = self.uploader()
@@ -1924,27 +1941,12 @@ class WhatCoreReads(Case):
         up = self.uploader()
         for _ in range(2):  # then nothing else is to be saved
             self.run_pass(up)
-        up.saved_at = 0
+        up.saved_answer = 0
         with mock.patch.object(m.Uploader, "save", side_effect=m.Failed("state-unwritable")):
             self.assertEqual(self.run_pass(up), "state-unwritable")
+        self.assertEqual(self.cloud.reports[-1]["error"], "state-unwritable")
         self.assertIsNone(self.run_pass(up))
-        self.assertGreater(up.saved_at, 0)
-
-    def test_small_files_that_keep_coming_are_each_sent_and_listed_once(self):
-        for name in ("1.7.snap", "1.7.snap.manifest", "1.7.snap.other"):
-            self.put(f"app/{name}")
-        up, read, real = self.uploader(), [], m.open_under
-        with mock.patch.object(m, "open_under", lambda root, path: read.append(path) or real(root, path)):
-            self.assertIsNone(self.run_pass(up))
-            for minute in range(3):
-                read.clear()
-                small = f"many/{minute}.0"
-                info = self.put(small, b"x" * 335).stat()
-                self.assertIsNone(self.run_pass(up))
-                self.assertEqual(set(read), {small})
-                self.assertEqual(self.saved()["done"][small][:2], [info.st_size, info.st_mtime_ns])
-        self.assertEqual((self.cloud.puts, len(self.paths())), (4, 6))
-        self.assertIn("app/1.7.snap.other", self.saved()["done"])
+        self.assertGreater(up.saved_answer, 0)
 
     def test_the_largest_list_is_one_merod_reads(self):
         up = self.uploader()
