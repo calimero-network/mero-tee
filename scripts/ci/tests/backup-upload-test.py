@@ -1878,6 +1878,50 @@ class WhatCoreReads(Case):
         up.save()
         self.assertEqual(self.saved(), example)
 
+    def test_it_is_written_also_when_nothing_is_uploaded(self):
+        file, up = self.home / "state.json", self.uploader()
+        self.put("app/segments/bad" + "\x01" * 40)  # then `parts` stays as it is
+        self.run_pass(up)
+        old, puts, now = file.stat().st_mtime_ns, self.cloud.puts, time.time()
+        self.run_pass(up)
+        self.assertEqual(file.stat().st_mtime_ns, old)  # not every minute
+        later = now + 2 * m.KEPT_SECONDS
+        with mock.patch.object(m.time, "time", lambda: later), \
+                mock.patch.object(m.time, "time_ns", lambda: int(later * 10**9)):
+            self.cloud.fail["report"] = 503
+            self.run_pass(up)
+            self.assertEqual(file.stat().st_mtime_ns, old)  # nor when mdma did not answer
+            self.cloud.fail.clear()
+            self.run_pass(up)
+        self.assertGreater(file.stat().st_mtime_ns, old)
+        self.assertEqual(self.cloud.puts, puts)
+
+    def test_that_it_could_not_be_written_is_an_error_and_tried_again(self):
+        up = self.uploader()
+        for _ in range(2):  # then nothing else is to be saved
+            self.run_pass(up)
+        up.saved_at = 0
+        with mock.patch.object(m.Uploader, "save", side_effect=m.Failed("state-unwritable")):
+            self.assertEqual(self.run_pass(up), "state-unwritable")
+        self.assertIsNone(self.run_pass(up))
+        self.assertGreater(up.saved_at, 0)
+
+    def test_small_files_that_keep_coming_are_each_sent_and_listed_once(self):
+        for name in ("1.7.snap", "1.7.snap.manifest", "1.7.snap.proof"):
+            self.put(f"app/{name}")
+        up, read, real = self.uploader(), [], m.open_under
+        with mock.patch.object(m, "open_under", lambda root, path: read.append(path) or real(root, path)):
+            self.assertIsNone(self.run_pass(up))
+            for minute in range(3):
+                read.clear()
+                pack = f"many/{29720000 + minute}.1.k3.pack"
+                info = self.put(pack, b"x" * 335).stat()
+                self.assertIsNone(self.run_pass(up))
+                self.assertEqual(set(read), {pack})
+                self.assertEqual(self.saved()["done"][pack][:2], [info.st_size, info.st_mtime_ns])
+        self.assertEqual((self.cloud.puts, len(self.paths())), (4, 6))
+        self.assertIn("app/1.7.snap.proof", self.saved()["done"])
+
     def test_the_largest_list_is_one_merod_reads(self):
         up = self.uploader()
         seen = [m.MAX_BYTES, 2**63 - 1]

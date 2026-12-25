@@ -90,7 +90,7 @@ LATE_SECONDS = 3 * 86400
 SMALL_TAR, MANY_SMALL = 8 * 2**20, 500  # so many tars below that size are packed into fewer
 MEMBER_BYTES = 1024  # of a tar for each file beside its content, so one full of tiny files is not small
 PARTS_MARGIN = 3600  # far longer than merod takes from a part's last byte to its final name
-KEPT_SECONDS = 600  # how often merod is told a later `keptBefore`
+KEPT_SECONDS = 600  # how often STATE_FILE is written when only its times are new
 MAX_ANSWER_BYTES = 65536
 BUCKET_HOST = "storage.googleapis.com"
 # 64 fixed bytes first, as in TLS 1.3, so no TLS handshake can pass as a request.
@@ -669,6 +669,7 @@ class Uploader:
         self.unkept = set()  # tars refused a renewal: tried again once every other had its turn
         self.parts_seen = False  # looked at in this pass
         self.lost_at = None
+        self.saved_at = 0
         self.error = self.last_error = None
         self.told, self.told_at = False, time.monotonic()
         self.check_clock()
@@ -702,6 +703,7 @@ class Uploader:
                 os.close(folder)
         except OSError as error:
             raise Failed("state-unwritable") from error
+        self.saved_at = time.time()
 
     def pending_since(self, now, leaving):
         oldest = min(self.state.oldest(leaving), self.parts.oldest(leaving))
@@ -958,6 +960,11 @@ class Uploader:
                 log(f"could not report to mdma: {failure}")
             except Exception as failure:  # noqa: BLE001 - as above
                 log(f"could not report to mdma: {type(failure).__name__}")
+        if self.told and not 0 <= time.time() - self.saved_at < KEPT_SECONDS:
+            try:
+                self.save()  # its age tells merod that this runs, also when nothing was uploaded
+            except Failed as failure:
+                self.error = self.error or str(failure)
         if self.error:
             log(f"backup upload failed: {self.error}")
         self.last_error = self.error
