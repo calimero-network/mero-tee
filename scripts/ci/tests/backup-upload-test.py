@@ -166,6 +166,10 @@ class Case(unittest.TestCase):
         )
         patch.start()
         self.addCleanup(patch.stop)
+        # No test can set a change time: here a file of any `age` got its name at that age too.
+        self.named = mock.patch.object(m, "written", lambda info: int(info.st_mtime))
+        self.named.start()
+        self.addCleanup(self.named.stop)
 
     def put(self, path, content=b"sealed", age=60):
         file = self.root / path
@@ -219,7 +223,7 @@ class WhatLeaves(Case):
         self.put("app/1.snap.manifest", age=0)
         self.put("clock-was-wrong", age=-3600)
         found = m.scan(self.root, time.time() - 1, set())
-        self.assertEqual([path for path, _, _ in found], ["clock-was-wrong"])
+        self.assertEqual([path for path, *_ in found], ["clock-was-wrong"])
 
     def test_a_file_mdma_gives_no_link_for_is_an_error_and_holds_up_nothing(self):
         self.put("big", b"x" * 11, age=900)
@@ -301,8 +305,8 @@ class WhatLeaves(Case):
         up, scan = self.uploader(), m.scan
 
         def stale(*args):
-            for path, seen, other in scan(*args):
-                yield path, [4, 1] if path == "a" else seen, other
+            for path, seen, *rest in scan(*args):
+                yield path, [4, 1] if path == "a" else seen, *rest
 
         with mock.patch.object(m, "scan", stale):
             self.assertEqual(self.run_pass(up), "file-changed")
@@ -1497,6 +1501,88 @@ class Renewal(Case):
         with mock.patch.object(m, "scan", long):
             self.assertIsNone(self.run_pass(self.up))
         self.assertAlmostEqual(self.saved()["keptBefore"], began - m.PARTS_MARGIN, delta=60)
+
+    def merods_time(self, path):
+        info = (self.root / path).stat()
+        return max(info.st_ctime, info.st_mtime)
+
+    def test_a_part_named_during_a_look_is_not_told_as_kept(self):
+        self.named.stop()
+        real = m.scan
+
+        def look(*args):
+            yield from real(*args)
+            if args[3]:
+                self.put("app/segments/.new.tmp", age=7200).rename(self.root / "app/segments/new")
+                self.ahead += 2 * m.PARTS_MARGIN
+
+        self.ahead += m.KEPT_SECONDS
+        with mock.patch.object(m, "scan", look):
+            self.assertIsNone(self.run_pass(self.up))
+        self.assertNotIn("app/segments/new", self.paths())
+        self.assertGreater(self.saved()["keptBefore"], 0)
+        self.assertGreaterEqual(self.merods_time("app/segments/new"), self.saved()["keptBefore"])
+
+    def test_a_part_copied_in_with_an_old_time_counts_from_when_it_came(self):
+        self.named.stop()
+        now = time.time()
+        self.ahead += m.KEPT_SECONDS
+        self.put("app/segments/copied", age=30 * 86400)
+        self.cloud.fail["uploads"] = 503
+        self.run_pass(self.up)
+        self.assertGreaterEqual(self.merods_time("app/segments/copied"), self.saved()["keptBefore"])
+        self.assertAlmostEqual(self.saved()["keptBefore"], now + m.KEPT_SECONDS - m.PARTS_MARGIN, delta=60)
+        self.assertAlmostEqual(self.cloud.reports[-1]["pendingSince"], now, delta=60)
+
+    def test_a_part_is_from_the_later_of_its_two_times(self):
+        self.named.stop()
+        for changed, modified in ((5, 9), (9, 5)):
+            info = mock.Mock(st_ctime_ns=changed * 10**9, st_mtime_ns=modified * 10**9)
+            self.assertEqual(m.written(info), 9)
+
+    def test_every_part_that_is_not_uploaded_holds_merods_time_back(self):
+        for name, age, change in (
+            ("skipped", 9000, lambda: self.up.parts.skipped.add("app/segments/skipped")),
+            ("large", 10000, lambda: None),
+        ):
+            self.put(f"app/segments/{name}", b"x" * (5000 if name == "large" else 1), age=age)
+            change()
+            with mock.patch.object(m, "MAX_BYTES", 4000):
+                self.up.look(self.up.parts)
+            self.assertAlmostEqual(self.saved()["keptBefore"], time.time() - age, delta=60)
+
+    def test_a_part_that_vanishes_during_a_look_hides_no_other(self):
+        self.put("app/segments/old", age=9000)
+        self.put("app/segments/gone", age=9500)
+        self.cloud.fail["uploads"] = 503
+        real = os.stat
+
+        def stat(path, *args, **kwargs):
+            if path == "gone":
+                (self.root / "app/segments/gone").unlink(missing_ok=True)
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(m.os, "stat", stat):
+            self.run_pass(self.up)
+        self.assertAlmostEqual(self.saved()["keptBefore"], time.time() - 9000, delta=60)
+
+    def test_merods_time_is_taken_back_with_the_clock_before_the_next_look(self):
+        self.run_pass(self.up)
+        self.assertGreater(self.saved()["keptBefore"], 0)
+        self.up.parts.due = float("inf")
+        self.ahead -= 2 * m.PARTS_MARGIN
+        self.assertIsNone(self.run_pass(self.up))
+        self.assertEqual(self.saved()["keptBefore"], 0)
+        self.assertAlmostEqual(self.saved()["at"], time.time(), delta=60)
+
+    def test_a_renewal_noted_by_a_clock_that_was_ahead_does_not_count(self):
+        self.put("app/segments/later")
+        self.days(30)
+        self.run_pass(self.up)
+        self.days(-30)
+        self.cloud.fail["renew"] = 503
+        self.run_pass(self.up)
+        self.assertEqual(self.saved()["keptBefore"], 0)
 
     def test_merod_hears_of_a_lost_tar_before_anything_else(self):
         self.run_pass(self.up)

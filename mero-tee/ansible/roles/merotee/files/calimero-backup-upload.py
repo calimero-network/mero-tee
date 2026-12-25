@@ -29,9 +29,10 @@ They never change, so they are sent once: each day mdma is asked to keep the tar
 still wanted for 45 days more. A tar of which less than half is wanted is let go,
 as are the small ones once they are many, and what is left goes into a new one.
 
-merod may delete a part written before `parts.keptBefore` of STATE_FILE, while
-`parts.at` is at most 7 days old: every such part is in the bucket, in a tar
-renewed within 3 days before `at`.
+merod may delete a part whose change time and modification time are both before
+`parts.keptBefore` of STATE_FILE, while `parts.at` is not in the future and at
+most 7 days old: every such part is in the bucket, in a tar renewed within 3 days
+before `at`.
 
 Environment: BACKUP_DIR, BACKUP_UPLOAD_URL, STATE_FILE, NODE_KEY_FILE.
 """
@@ -146,6 +147,11 @@ def finished(info, now):
     return [info.st_size, info.st_mtime_ns] if stat.S_ISREG(info.st_mode) and settled else None
 
 
+def written(info):
+    """When merod takes a part to be from: a rename or a copy may leave it an older modification time."""
+    return max(info.st_ctime_ns, info.st_mtime_ns) // 10**9
+
+
 def listable(path, seen):
     """Whether STATE_FILE can name the file so that merod can read it: not a name that is no UTF-8."""
     try:
@@ -162,7 +168,7 @@ def is_part(path):
 
 
 def scan(root, now, errors, parts=False):
-    """Each finished file under `root`: its relative path, [size, mtime_ns], and the same of its other half.
+    """Each finished file under `root`: its relative path, [size, mtime_ns], the same of its other half, `written`.
 
     Only the apps' `parts`, or only what is none. A snapshot and its manifest are halves of one backup.
     What is wrong with others is added to `errors`."""
@@ -197,7 +203,7 @@ def scan(root, now, errors, parts=False):
                             continue
                         elif seen := finished(info, now):
                             if listable(path, seen):
-                                yield path, seen, other_half(fd, path, now)
+                                yield path, seen, other_half(fd, path, now), written(info)
                             else:
                                 errors.add("file-unreadable")
             finally:
@@ -463,6 +469,11 @@ class PartList:
 
         self._run(work)
 
+    def late(self, now):
+        """Whether a tar was not renewed within LATE_SECONDS, or by a clock that was ahead."""
+        query = "SELECT 1 FROM tar WHERE renewed_at NOT BETWEEN ? AND ? LIMIT 1"
+        return self._run(lambda db: db.execute(query, (now - LATE_SECONDS, now)).fetchone()) is not None
+
     def oldest_renewal(self):
         return self._run(lambda db: db.execute("SELECT min(renewed_at) FROM tar").fetchone()[0])
 
@@ -490,7 +501,7 @@ class Queue:
         self.looked = False  # since anything of it was uploaded
         self.due = -math.inf  # when to look again
         self.began = 0  # when the last look did
-        self.loose = math.inf  # when the oldest file was written that is not uploaded
+        self.loose = math.inf  # from when the oldest part is that is not uploaded
 
     def since(self, entry, seen, now):
         """Since when a file waits: not uploaded as it is now, or not for a week. None when it does not."""
@@ -567,7 +578,7 @@ class Queue:
         self.refused = {path: refusal for path, refusal in self.refused.items() if refusal[1] == today}
         self.waiting, self.more, self.held, self.loose = [], math.inf, math.inf, math.inf
         full = self.full()
-        for path, seen, other in scan(self.root, now, errors, self.parts):
+        for path, seen, other, at in scan(self.root, now, errors, self.parts):
             count += 1
             entry = self.done.get(path)
             if entry is not None:
@@ -577,7 +588,8 @@ class Queue:
             since = self.since(entry, seen, now)
             if since is None:
                 continue
-            self.loose = min(self.loose, seen[1] // 10**9)
+            if self.parts:
+                since, self.loose = max(since, at), min(self.loose, at)
             files = {path: seen}
             if path.endswith(SNAPSHOT):
                 # Only together: without its manifest a restore cannot check it.
@@ -694,6 +706,8 @@ class Uploader:
     def tell(self, error, uploaded=None, leaving=None):
         """Report how it stands. Whether mdma confirms `uploaded`, whose files `leaving` do not count as waiting."""
         with contextlib.suppress(Failed):  # said as an error by what needs the list
+            if time.time() < self.kept["at"]:
+                self.keep_before(0, int(time.time()))  # the clock went back: a new part may be from before that time
             self.renewed_at = self.parts.done.oldest_renewal()
         waits = self.pending_since(time.time(), leaving or {})
         confirmed, bucket = self.mdma.report(waits, error, self.disk_free_percent(), uploaded, self.renewed_at)
@@ -771,13 +785,14 @@ class Uploader:
 
     def tell_merod(self):
         """Up to which time every part is in the bucket and stays there, after a look at them."""
-        now, renewed_at = int(time.time()), self.parts.done.oldest_renewal()
+        now = int(time.time())
+        late = self.parts.done.late(now)
         # One written while the look went on may be in a folder it had already read.
         before = min(now - PARTS_MARGIN, int(self.parts.began) - PARTS_MARGIN, self.parts.loose)
         if self.parts.errors or self.unsure:
             # There may be parts the look did not see, or whose tar is lost.
             before = min(before, self.kept["keptBefore"])
-        if self.bucket is None or (renewed_at is not None and now - renewed_at > LATE_SECONDS):
+        if self.bucket is None or late:
             before = 0
         if before < self.kept["keptBefore"] or not 0 <= now - self.kept["at"] < KEPT_SECONDS:
             self.keep_before(before, now)
