@@ -14,7 +14,8 @@ ever leaves. Error codes and counts are logged, never a file's name or a link.
 merod removes files it no longer needs. It reads STATE_FILE to know which it may
 remove, so `done` there holds confirmed uploads to that `url` and `bucket` only,
 at any moment. scripts/ci/tests/fixtures/ has an example. Another layout needs
-another STATE_FORMAT.
+another STATE_FORMAT. `answeredAt` there is when mdma last took a report, written
+at least every KEPT_SECONDS while it does: merod sees from it that this gets through.
 
 The directory may hold any number of files: only the MAX_WAITING that wait the
 longest are kept in memory, and the next ones once those are uploaded. New state
@@ -652,11 +653,13 @@ class Uploader:
                 raise ValueError("another format or mdma")
             done, self.inflight, self.bucket = state["done"], state["inflight"], state["bucket"]
             self.kept = {"keptBefore": state["parts"]["keptBefore"], "at": state["parts"]["at"]}
+            self.answered_at = state.get("answeredAt", 0)
         except (OSError, ValueError, KeyError, TypeError):
             # Safe to lose: every file still there is uploaded once more.
             log("no upload state for this mdma; starting from none")
             done, self.inflight, self.bucket = {}, None, None
             self.kept = {"keptBefore": 0, "at": 0}
+            self.answered_at = 0  # when mdma last took a report
             # Now, not with the first save: merod must not go by it meanwhile.
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(state_file)
@@ -686,6 +689,7 @@ class Uploader:
             "format": STATE_FORMAT,
             "url": self.mdma.url,
             "bucket": self.bucket,
+            "answeredAt": self.answered_at,
             "parts": self.kept,
             "done": self.state.done,
             "inflight": self.inflight,
@@ -725,7 +729,7 @@ class Uploader:
             self.renewed_at = self.parts.done.oldest_renewal()
         waits = self.pending_since(time.time(), leaving or {})
         confirmed, bucket = self.mdma.report(waits, error, self.disk_free_percent(), uploaded, self.renewed_at)
-        self.told, self.told_at = True, time.monotonic()
+        self.told, self.told_at, self.answered_at = True, time.monotonic(), int(time.time())
         if bucket != self.bucket:
             before = self.bucket, self.state.done, self.kept
             if self.state.done:
@@ -962,7 +966,7 @@ class Uploader:
                 log(f"could not report to mdma: {type(failure).__name__}")
         if self.told and not 0 <= time.time() - self.saved_at < KEPT_SECONDS:
             try:
-                self.save()  # its age tells merod that this runs, also when nothing was uploaded
+                self.save()  # merod goes by `answeredAt`, also when nothing was uploaded
             except Failed as failure:
                 self.error = self.error or str(failure)
         if self.error:

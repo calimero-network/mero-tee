@@ -1860,7 +1860,7 @@ class WhatCoreReads(Case):
 
     def test_the_example_is_what_the_helper_writes(self):
         # core's tests pin the same digest: a change here is a change of the format.
-        self.assertEqual(hashlib.sha256(EXAMPLE.read_bytes()).hexdigest(), "3330fb613d21456b44744884a17b3d7b0fe4292df5ecbb1606c7a670f74b7eec")
+        self.assertEqual(hashlib.sha256(EXAMPLE.read_bytes()).hexdigest(), "70ee1f2faefe83cc64bf6cd1942e0dd8ddcfaa8595e6e6acaf9a63192939d651")
         example = json.loads(EXAMPLE.read_text())
         for path, (size, mtime_ns, _) in example["done"].items():
             file = self.put(path, bytes(size))
@@ -1869,6 +1869,8 @@ class WhatCoreReads(Case):
         self.assertIsNone(self.run_pass(self.uploader(example["url"])))
         saved = self.saved()
         saved["parts"] = example["parts"]
+        self.assertAlmostEqual(saved["answeredAt"], time.time(), delta=60)
+        saved["answeredAt"] = example["answeredAt"]
         for path, entry in saved["done"].items():
             self.assertAlmostEqual(entry[2], time.time(), delta=60)
             entry[2] = example["done"][path][2]
@@ -1883,6 +1885,7 @@ class WhatCoreReads(Case):
         self.put("app/segments/bad" + "\x01" * 40)  # then `parts` stays as it is
         self.run_pass(up)
         old, puts, now = file.stat().st_mtime_ns, self.cloud.puts, time.time()
+        self.assertAlmostEqual(self.saved()["answeredAt"], now, delta=60)
         self.run_pass(up)
         self.assertEqual(file.stat().st_mtime_ns, old)  # not every minute
         later = now + 2 * m.KEPT_SECONDS
@@ -1893,8 +1896,29 @@ class WhatCoreReads(Case):
             self.assertEqual(file.stat().st_mtime_ns, old)  # nor when mdma did not answer
             self.cloud.fail.clear()
             self.run_pass(up)
-        self.assertGreater(file.stat().st_mtime_ns, old)
+        self.assertEqual(self.saved()["answeredAt"], int(later))
         self.assertEqual(self.cloud.puts, puts)
+
+    def test_a_save_while_mdma_does_not_answer_says_so(self):
+        up = self.uploader()
+        self.run_pass(up)
+        answered, later = self.saved()["answeredAt"], time.time() + 8 * 86400
+        self.cloud.fail["report"] = 503
+        with mock.patch.object(m.time, "time", lambda: later):
+            for helper in (up, self.uploader()):  # also after a restart
+                self.run_pass(helper)
+                self.assertGreater(self.saved()["parts"]["at"], answered + 7 * 86400)
+                self.assertEqual(self.saved()["answeredAt"], answered)
+
+    def test_a_list_from_before_this_was_said_is_kept(self):
+        self.put("a")
+        self.run_pass()
+        state = self.saved()
+        del state["answeredAt"]
+        (self.home / "state.json").write_text(json.dumps(state))
+        up = self.uploader()
+        up.save()
+        self.assertEqual((self.saved()["answeredAt"], list(self.saved()["done"])), (0, ["a"]))
 
     def test_that_it_could_not_be_written_is_an_error_and_tried_again(self):
         up = self.uploader()
@@ -1907,20 +1931,20 @@ class WhatCoreReads(Case):
         self.assertGreater(up.saved_at, 0)
 
     def test_small_files_that_keep_coming_are_each_sent_and_listed_once(self):
-        for name in ("1.7.snap", "1.7.snap.manifest", "1.7.snap.proof"):
+        for name in ("1.7.snap", "1.7.snap.manifest", "1.7.snap.other"):
             self.put(f"app/{name}")
         up, read, real = self.uploader(), [], m.open_under
         with mock.patch.object(m, "open_under", lambda root, path: read.append(path) or real(root, path)):
             self.assertIsNone(self.run_pass(up))
             for minute in range(3):
                 read.clear()
-                pack = f"many/{29720000 + minute}.1.k3.pack"
-                info = self.put(pack, b"x" * 335).stat()
+                small = f"many/{minute}.0"
+                info = self.put(small, b"x" * 335).stat()
                 self.assertIsNone(self.run_pass(up))
-                self.assertEqual(set(read), {pack})
-                self.assertEqual(self.saved()["done"][pack][:2], [info.st_size, info.st_mtime_ns])
+                self.assertEqual(set(read), {small})
+                self.assertEqual(self.saved()["done"][small][:2], [info.st_size, info.st_mtime_ns])
         self.assertEqual((self.cloud.puts, len(self.paths())), (4, 6))
-        self.assertIn("app/1.7.snap.proof", self.saved()["done"])
+        self.assertIn("app/1.7.snap.other", self.saved()["done"])
 
     def test_the_largest_list_is_one_merod_reads(self):
         up = self.uploader()

@@ -279,7 +279,10 @@ files to a bucket. The node holds no cloud credential:
 5. What is uploaded is kept in `/mnt/data/backup-upload/state.json`. Its path is
    written to `merod.env` as `MEROD_BACKUP_UPLOAD_STATE`, and the URL as
    `MEROD_BACKUP_UPLOAD_URL`, so that a merod that removes old backups removes
-   only files listed there as uploaded to this mdma.
+   only files listed there as uploaded to this mdma. `answeredAt` in it is when
+   mdma last answered a report (Unix seconds). It is written also when nothing
+   was uploaded, up to 10 minutes late. Older than 7 days, in the future or
+   missing means that the helper is not active.
 6. The bytes of apps' files (`{app}/segments/{name}`, one file for each 16 MiB
    and at least one for every file of an app) go in tars of their own, and only
    while no other backup waits: after each such tar it looks for new ones. They
