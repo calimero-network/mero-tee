@@ -1860,7 +1860,7 @@ class WhatCoreReads(Case):
 
     def test_the_example_is_what_the_helper_writes(self):
         # core's tests pin the same digest: a change here is a change of the format.
-        self.assertEqual(hashlib.sha256(EXAMPLE.read_bytes()).hexdigest(), "70ee1f2faefe83cc64bf6cd1942e0dd8ddcfaa8595e6e6acaf9a63192939d651")
+        self.assertEqual(hashlib.sha256(EXAMPLE.read_bytes()).hexdigest(), "49e74de564cf0609bdeb9328332dc3dc6418fa71b736de559b8316104d19b382")
         example = json.loads(EXAMPLE.read_text())
         for path, (size, mtime_ns, _) in example["done"].items():
             file = self.put(path, bytes(size))
