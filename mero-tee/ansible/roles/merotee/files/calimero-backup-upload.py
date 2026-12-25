@@ -560,7 +560,7 @@ class Queue:
             pass
         return False
 
-    def look(self, inflight):
+    def look(self, inflight, check_clock):
         """Read the backup directory: what waits the longest, and what is wrong with it (`errors`).
 
         Whether a file disappeared that was not uploaded, and whether files left `done`."""
@@ -579,6 +579,7 @@ class Queue:
         self.waiting, self.more, self.held, self.loose = [], math.inf, math.inf, math.inf
         full = self.full()
         for path, seen, other, at in scan(self.root, now, errors, self.parts):
+            check_clock()
             count += 1
             entry = self.done.get(path)
             if entry is not None:
@@ -595,6 +596,7 @@ class Queue:
                 # Only together: without its manifest a restore cannot check it.
                 files[path + MANIFEST] = other
             elif path.endswith(SNAPSHOT + MANIFEST) and other is None and self.unconfirmed(path, seen):
+                self.expected.discard(path)
                 continue  # no backup, and not final, before its snapshot is there
             elif other and self.since(self.done.get(path.removesuffix(MANIFEST)), other, now) is not None:
                 continue  # goes with its snapshot
@@ -628,6 +630,7 @@ class Queue:
         self.errors = errors
         if self.parts:
             ended = time.monotonic()
+            self.began = min(now, time.time() - (ended - began))  # by the clock as it is now
             self.due = ended + PARTS_REST * (ended - began) - PASS_SECONDS  # every pass while it is quick
         return len(self.expected) < len(missing), left
 
@@ -667,6 +670,13 @@ class Uploader:
         self.lost_at = None
         self.error = self.last_error = None
         self.told, self.told_at = False, time.monotonic()
+        self.check_clock()
+
+    def check_clock(self):
+        """Once the clock went back, merod may delete no part until the next look."""
+        if time.time() < self.kept["at"] - PARTS_MARGIN // 2:  # `keptBefore` is a whole one before `at`
+            with contextlib.suppress(Failed):  # merod is then told so by the file being gone
+                self.keep_before(0, int(time.time()))
 
     def save(self):
         temporary = f"{self.state_file}.tmp"
@@ -707,9 +717,8 @@ class Uploader:
 
     def tell(self, error, uploaded=None, leaving=None):
         """Report how it stands. Whether mdma confirms `uploaded`, whose files `leaving` do not count as waiting."""
+        self.check_clock()
         with contextlib.suppress(Failed):  # said as an error by what needs the list
-            if time.time() < self.kept["at"]:
-                self.keep_before(0, int(time.time()))  # the clock went back: a new part may be from before that time
             self.renewed_at = self.parts.done.oldest_renewal()
         waits = self.pending_since(time.time(), leaving or {})
         confirmed, bucket = self.mdma.report(waits, error, self.disk_free_percent(), uploaded, self.renewed_at)
@@ -772,7 +781,7 @@ class Uploader:
         self.error = "file-lost"
 
     def look(self, queue):
-        lost, left = queue.look(self.inflight["files"] if self.inflight else {})
+        lost, left = queue.look(self.inflight["files"] if self.inflight else {}, self.check_clock)
         if queue is self.parts:
             self.tell_merod()
         elif left:
@@ -790,12 +799,11 @@ class Uploader:
         now = int(time.time())
         late = self.parts.done.late(now)
         # One written while the look went on may be in a folder it had already read.
-        before = min(now - PARTS_MARGIN, int(self.parts.began) - PARTS_MARGIN, self.parts.loose)
-        if self.parts.errors or self.unsure:
-            # There may be parts the look did not see, or whose tar is lost.
-            before = min(before, self.kept["keptBefore"])
+        before = min(int(self.parts.began) - PARTS_MARGIN, self.parts.loose)
         if self.bucket is None or late:
             before = 0
+        if (self.parts.errors or self.unsure) and before >= self.kept["keptBefore"]:
+            return  # there may be parts the look did not see, or whose tar is lost: `at` stays too
         if before < self.kept["keptBefore"] or not 0 <= now - self.kept["at"] < KEPT_SECONDS:
             self.keep_before(before, now)
 

@@ -9,6 +9,7 @@ crash or an outage at any point neither loses nor repeats one.
 """
 
 import base64
+import contextlib
 import hashlib
 import http.client
 import http.server
@@ -386,6 +387,18 @@ class WhatLeaves(Case):
         self.put("app/1.snap.manifest", b"changed")
         self.assertIsNone(self.run_pass(up))
         self.assertIn(("app/1.snap.manifest", b"changed"), self.cloud.members())
+
+    def test_a_manifest_left_behind_is_not_lost_a_second_time(self):
+        self.put("app/1.snap")
+        self.put("app/1.snap.manifest")
+        self.cloud.fail["uploads"] = 503
+        up = self.uploader()
+        self.run_pass(up)
+        (self.root / "app/1.snap").unlink()
+        self.assertEqual(self.run_pass(up), "file-lost")
+        up.lost_at = None
+        (self.root / "app/1.snap.manifest").unlink()
+        self.assertIsNone(self.run_pass(up))
 
     def test_a_manifest_left_behind_stays_uploaded(self):
         self.put("app/1.snap")
@@ -1584,7 +1597,10 @@ class Renewal(Case):
                 (self.root / "app/segments/gone").unlink(missing_ok=True)
             return real(path, *args, **kwargs)
 
-        with mock.patch.object(m.os, "stat", stat):
+        def scandir(fd, listing=os.scandir):
+            return contextlib.nullcontext(sorted(listing(fd), key=lambda entry: entry.name))  # "gone" before "old"
+
+        with mock.patch.object(m.os, "stat", stat), mock.patch.object(m.os, "scandir", scandir):
             self.run_pass(self.up)
         self.assertAlmostEqual(self.saved()["keptBefore"], time.time() - 9000, delta=60)
 
@@ -1596,6 +1612,45 @@ class Renewal(Case):
         self.assertIsNone(self.run_pass(self.up))
         self.assertEqual(self.saved()["keptBefore"], 0)
         self.assertAlmostEqual(self.saved()["at"], time.time(), delta=60)
+
+    def test_a_clock_that_goes_back_during_a_long_look_does_not_move_merods_time_on(self):
+        self.ahead += m.RENEW_SECONDS // 2
+        self.run_pass(self.up)
+        self.assertGreater(self.saved()["keptBefore"], 0)
+        real, monotonic, passed, during = m.scan, time.monotonic, [0], []
+
+        def look(*args):
+            for found in real(*args):
+                yield found
+                if args[3] and not passed[0]:
+                    self.ahead -= 5 * 3600
+                    during.append(time.time())
+                    passed[0] = 2 * 3600
+                elif args[3] and len(during) == 1:
+                    during.append(self.saved()["keptBefore"])
+                    self.ahead += passed[0]
+
+        with mock.patch.object(m, "scan", look), \
+                mock.patch.object(m.time, "monotonic", lambda: monotonic() + passed[0]):
+            self.run_pass(self.up)
+        named, told = during
+        self.assertEqual(told, 0)  # also while the look goes on
+        self.assertLess(self.saved()["keptBefore"], named)
+
+    def test_a_restart_with_a_clock_that_went_back_takes_merods_time_back(self):
+        self.run_pass(self.up)
+        self.assertGreater(self.saved()["keptBefore"], 0)
+        self.ahead -= 3 * 3600
+        self.uploader()
+        self.assertEqual(self.saved()["keptBefore"], 0)
+
+    def test_a_small_step_of_the_clock_stops_no_clean_up(self):
+        self.run_pass(self.up)
+        before = self.saved()["keptBefore"]
+        self.put("app/segments/bad" + "\x01" * 40)
+        self.ahead -= 2
+        self.assertEqual(self.run_pass(self.up), "file-unreadable")
+        self.assertAlmostEqual(self.saved()["keptBefore"], before, delta=60)
 
     def test_a_renewal_noted_by_a_clock_that_was_ahead_does_not_count(self):
         self.put("app/segments/later")
@@ -1668,11 +1723,11 @@ class Renewal(Case):
 
     def test_what_a_look_could_not_read_does_not_move_merods_time_on(self):
         self.run_pass(self.up)
-        before = self.saved()["keptBefore"]
+        before = self.saved()  # `at` too: it says when all of it was found so
         self.ahead += 2 * m.KEPT_SECONDS
         self.put("app/segments/bad" + "\x01" * 40)
         self.assertEqual(self.run_pass(self.up), "file-unreadable")
-        self.assertEqual(self.saved()["keptBefore"], before)
+        self.assertEqual(self.saved(), before)
 
     def test_merod_is_told_nothing_before_the_bucket_is_known(self):
         (self.home / "state.json").unlink()

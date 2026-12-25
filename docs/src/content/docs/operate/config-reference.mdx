@@ -264,9 +264,10 @@ With **`backup-upload-url`** set too, `calimero-backup-upload.service`
 files to a bucket. The node holds no cloud credential:
 
 1. Once a minute it packs every finished file not uploaded yet into one tar (a
-   new object starts at 256 MiB, and a `.snap` and its `.manifest` go only
-   together) and asks mdma for a link, signing the request
-   with the node's TLS key, which mdma has checked against the node's quote.
+   new object starts at 256 MiB; a new `.snap` and its `.manifest` go together,
+   and one of them alone waits for the other) and asks mdma for a link, signing
+   the request with the node's TLS key, which mdma has checked against the
+   node's quote.
 2. The link creates one new object, of exactly that size and MD5. It cannot
    read, replace or delete anything.
 3. A file counts as uploaded only once the bucket's answer matches and mdma has
@@ -302,8 +303,11 @@ is not in the future and at most 7 days old:
 ```
 
 Every such part was in the bucket at `at`, in a tar renewed within the 3 days
-before, so it stays there for 35 days after merod's last use of that time. 0 means none may be deleted. The time goes **back**
-when an older part waits again, so merod must read it before each clean-up.
+before, so it stays there for 35 days after merod's last use of that time. 0
+means none may be deleted, as after the clock went back or while a renewal is
+over 3 days late. The time goes **back** when an older part waits again, so
+merod must read it before each clean-up. While the helper cannot read all parts
+or renew their tars, `at` stays as it was.
 
 | Metadata key | Value | When absent |
 | --- | --- | --- |
