@@ -257,6 +257,96 @@ merod writes each app's snapshot there sealed under the cluster key, so a backup
 opens and restores only on a node that holds this cluster's key (core:
 `calimero_node::backup`).
 
+#### Copies off the machine
+
+With **`backup-upload-url`** set too, `calimero-backup-upload.service`
+(`ansible/roles/merotee/files/calimero-backup-upload.py`) copies those sealed
+files to a bucket. The node holds no cloud credential:
+
+1. Once a minute it packs every finished file not uploaded yet into one tar (a
+   new object starts at 256 MiB; a new `.snap` and its `.manifest` go together,
+   and one of them alone waits for the other) and asks mdma for a link, signing
+   the request with the node's TLS key, which mdma has checked against the
+   node's quote.
+2. The link creates one new object, of exactly that size and MD5. It cannot
+   read, replace or delete anything.
+3. A file counts as uploaded only once the bucket's answer matches and mdma has
+   read the object back. Until then it is retried, also across restarts; merod
+   never waits for it.
+4. Every state backup still in the directory is uploaded again after 7 days, so the
+   bucket's 45-day expiry never takes the only copy of one merod wrote once. A
+   node given another mdma or bucket uploads everything to it from the start.
+5. What is uploaded is kept in `/mnt/data/backup-upload/state.json`. Its path is
+   written to `merod.env` as `MEROD_BACKUP_UPLOAD_STATE`, and the URL as
+   `MEROD_BACKUP_UPLOAD_URL`, so that a merod that removes old backups removes
+   only files listed there as uploaded to this mdma. `answeredAt` in it is when
+   mdma last answered a report (Unix seconds). It is written also when nothing
+   was uploaded, up to about 10 minutes late, or once the upload under way ends.
+   Older than 7 days, in the future or missing means that the helper is not
+   active.
+6. The bytes of apps' files (`{app}/segments/{name}`, one file for each 16 MiB
+   and at least one for every file of an app) go in tars of their own, and only
+   while no other backup waits: after each such tar it looks for new ones. They
+   are **not** listed in `state.json` but in `parts.db` beside it, which has no
+   limit and which merod does not read.
+7. These parts never change, so each is sent once. Every day the node asks mdma
+   to have the bucket keep the tars it still wants for 45 days from then; mdma
+   sets the time, and nobody can shorten it with mdma's account. A tar of which
+   less than half is still wanted is not renewed any more, and what is left of
+   it goes into a new one. Once 500 tars are below 8 MiB each, their parts are
+   packed into fewer. A tar the bucket lost is uploaded again.
+
+**What merod may delete.** A file outside `segments/`: only when `done` in
+`state.json` lists it with its size and time, at most 7 days old. A part: only
+when both its change time (`ctime`) and its modification time are before
+`parts.keptBefore` (Unix seconds), and `parts.at`, the time that was found out,
+is not in the future and at most 7 days old:
+
+```json
+"parts": {"keptBefore": 1766401200, "at": 1766404830}
+```
+
+Every such part was in the bucket at `at`, in a tar renewed within the 3 days
+before, so it stays there for 35 days after merod's last use of that time. 0
+means none may be deleted, as after the clock went back or while a renewal is
+over 3 days late. The time goes **back** when an older part waits again, so
+merod must read it before each clean-up. While the helper cannot read all parts
+or renew their tars, `at` stays as it was.
+
+| Metadata key | Value | When absent |
+| --- | --- | --- |
+| `backup-upload-url` | `https://<host>` of the mdma that gives the links. Stops the boot when it has a path or when `backup-dir` is not set. | Nothing is copied off the machine. |
+
+A finished file is a regular file whose name does not start with `.` or end in
+`.tmp` and that has not changed for 5 seconds. Links are never followed. The
+helper deletes nothing. With over 100,000 files in the directory it reports an
+error and goes on, oldest files first. New files wait only while 200,000
+uploaded ones are still there. Files under `segments/` count for neither. It reads at most 64 MiB/s, and each file twice,
+so one leaves at half that.
+
+mdma allows each node an amount per day (UTC). A file, or a `.snap` with its
+`.manifest`, that is over 256 MiB and over what is left of it waits until the
+next day while smaller ones go on; the error `over-limit` stays until then.
+
+Some files are left out, which is an error for as long as they are there:
+
+- **over 300 GiB**, alone or as a `.snap` with its `.manifest`: mdma gives no
+  link for it. So a real backup of that size is **not** copied off the machine.
+- one merod could not find again in `state.json`: its name is not UTF-8, its
+  path takes over 240 bytes there, or its time does not fit in 63 bits.
+
+An entry under `done` in `state.json` says which bytes were read from the disk
+and confirmed in the bucket, not that merod wrote them: the host can change the
+backup disk. merod must ignore an entry older than 7 days: after a bucket change
+that could not be written there yet, the entries for the old bucket stay, and
+only their age tells merod to stop going by them.
+
+mdma alerts when a node stops reporting, when a file waits or an error lasts,
+when a waiting file disappears, and when the backup disk is nearly full. It
+cannot notice a file the host hides from the node or removes before the helper
+first saw it, nor that merod stopped writing backups while the disk has space.
+Neither the host nor mdma can read a sealed file.
+
 merod trusts the KMS only if its quote matches the signed release the
 environment names (`MERO_KMS_RELEASE_TAG`, else `MERO_KMS_VERSION`, else
 `MERO_TEE_VERSION`, which the node images set from `tee-release-version`), for

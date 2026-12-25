@@ -1273,6 +1273,32 @@ if [[ -n "$BACKUP_DIR" ]]; then
   chmod 0644 /etc/calimero/merod.env
 fi
 
+# calimero-backup-upload.service copies what merod seals there off the machine,
+# through the mdma at `backup-upload-url`. The host chooses that URL, so it can
+# send the copies elsewhere or nowhere: the real mdma then hears nothing from
+# this node and alerts. It reads nothing new, as the disk is already open to it,
+# and a node given another URL uploads everything to it from the start.
+BACKUP_UPLOAD_URL="$(get_meta backup-upload-url | tr -d '\r\n')"
+BACKUP_UPLOAD_ENV="/run/calimero/backup-upload.env"
+if [[ -n "$BACKUP_UPLOAD_URL" ]]; then
+  [[ -n "$BACKUP_DIR" ]] \
+    || fatal "instance metadata 'backup-upload-url' is set without 'backup-dir': there is nothing to upload"
+  [[ "$BACKUP_UPLOAD_URL" =~ ^https://[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?$ ]] \
+    || fatal "instance metadata 'backup-upload-url' must be https://<host> without a path"
+  # Where the unit looks, as it cannot name the mount point itself.
+  mkdir -p /run/calimero/backup /run/calimero/uploader-root
+  mountpoint -q /run/calimero/backup || mount --bind "$BACKUP_DIR" /run/calimero/backup \
+    || fatal "could not bind the backup disk for calimero-backup-upload"
+  mkdir -p "$DATA_MOUNT/backup-upload"
+  chmod 0700 "$DATA_MOUNT/backup-upload"
+  chown -R calimero-backup: "$DATA_MOUNT/backup-upload"
+  printf 'BACKUP_UPLOAD_URL="%s"\n' "$BACKUP_UPLOAD_URL" > "$BACKUP_UPLOAD_ENV"
+  # merod removes an old backup only once this state, of this same URL, lists it.
+  printf 'MEROD_BACKUP_UPLOAD_STATE="%s"\n' "$DATA_MOUNT/backup-upload/state.json" >> /etc/calimero/merod.env
+  printf 'MEROD_BACKUP_UPLOAD_URL="%s"\n' "$BACKUP_UPLOAD_URL" >> /etc/calimero/merod.env
+  chmod 0644 /etc/calimero/merod.env
+fi
+
 
 # --- merod 1.0: storage key and cluster configuration ----------------------
 #
@@ -1955,6 +1981,10 @@ if [[ "$MEROD_READY" == true ]]; then
   systemctl enable merod traefik calimero-tls-cert calimero-tls-cert-custom
   systemctl start --no-block merod traefik calimero-tls-cert calimero-tls-cert-custom
   log "Queued non-blocking start for merod, traefik, calimero-tls-cert and calimero-tls-cert-custom"
+  if [[ -n "$BACKUP_UPLOAD_URL" ]]; then
+    systemctl start --no-block calimero-backup-upload
+    log "Queued non-blocking start for calimero-backup-upload"
+  fi
 else
   systemctl enable traefik calimero-tls-cert calimero-tls-cert-custom
   systemctl start --no-block traefik calimero-tls-cert calimero-tls-cert-custom
