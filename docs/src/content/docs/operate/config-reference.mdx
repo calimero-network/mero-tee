@@ -288,7 +288,8 @@ files to a bucket. The node holds no cloud credential:
    to have the bucket keep the tars it still wants for 45 days from then; mdma
    sets the time, and nobody can shorten it with mdma's account. A tar of which
    less than half is still wanted is not renewed any more, and what is left of
-   it goes into a new one. A tar the bucket lost is uploaded again.
+   it goes into a new one. Once 500 tars are below 8 MiB each, their parts are
+   packed into fewer. A tar the bucket lost is uploaded again.
 
 **What merod may delete.** A file outside `segments/`: only when `done` in
 `state.json` lists it with its size and time, at most 7 days old. A part: only
@@ -300,7 +301,8 @@ when it was last written before `parts.keptBefore` (Unix seconds), and
 ```
 
 Every part written before that time was in the bucket at `at`, in a tar renewed
-within the 7 days before. 0 means none may be deleted. The time goes **back**
+within the 3 days before, so it stays there for 35 days after merod's last use
+of that time. 0 means none may be deleted. The time goes **back**
 when an older part waits again, so merod must read it before each clean-up.
 
 | Metadata key | Value | When absent |
