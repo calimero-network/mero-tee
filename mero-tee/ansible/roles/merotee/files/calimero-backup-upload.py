@@ -580,6 +580,7 @@ class Queue:
         full = self.full()
         for path, seen, other, at in scan(self.root, now, errors, self.parts):
             check_clock()
+            self.began = min(self.began, time.time() - (time.monotonic() - began))  # by the clock as it is now
             count += 1
             entry = self.done.get(path)
             if entry is not None:
@@ -630,7 +631,7 @@ class Queue:
         self.errors = errors
         if self.parts:
             ended = time.monotonic()
-            self.began = min(now, time.time() - (ended - began))  # by the clock as it is now
+            self.began = min(self.began, time.time() - (ended - began))
             self.due = ended + PARTS_REST * (ended - began) - PASS_SECONDS  # every pass while it is quick
         return len(self.expected) < len(missing), left
 
@@ -802,8 +803,9 @@ class Uploader:
         before = min(int(self.parts.began) - PARTS_MARGIN, self.parts.loose)
         if self.bucket is None or late:
             before = 0
-        if (self.parts.errors or self.unsure) and before >= self.kept["keptBefore"]:
-            return  # there may be parts the look did not see, or whose tar is lost: `at` stays too
+        if self.parts.errors or self.unsure:
+            # There may be parts the look did not see, or whose tar is lost: `at` stays too.
+            before, now = min(before, self.kept["keptBefore"]), min(now, self.kept["at"])
         if before < self.kept["keptBefore"] or not 0 <= now - self.kept["at"] < KEPT_SECONDS:
             self.keep_before(before, now)
 

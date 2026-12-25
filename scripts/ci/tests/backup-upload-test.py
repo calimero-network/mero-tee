@@ -1637,6 +1637,58 @@ class Renewal(Case):
         self.assertEqual(told, 0)  # also while the look goes on
         self.assertLess(self.saved()["keptBefore"], named)
 
+    def test_a_clock_that_goes_back_and_returns_during_a_look_does_not_move_merods_time_on(self):
+        real = m.scan
+        for hours in (1, 10):  # since the look before: the clock goes back to before that, or not
+            self.run_pass(self.up)
+            self.ahead += hours * 3600
+            named = []
+
+            def look(*args, named=named):
+                for n, found in enumerate(real(*args)):
+                    if args[3] and n == 1:
+                        self.ahead -= 3 * 3600
+                        named.append(time.time())
+                    elif args[3] and n == 2:
+                        self.ahead += 3 * 3600
+                    yield found
+
+            with mock.patch.object(m, "scan", look):
+                self.run_pass(self.up)
+            self.assertLess(self.saved()["keptBefore"], named[0])
+
+    def test_an_older_part_that_waits_does_not_renew_what_a_look_could_not_read(self):
+        self.run_pass(self.up)
+        before = self.saved()
+        self.ahead += 2 * m.KEPT_SECONDS
+        self.put("app/segments/bad" + "\x01" * 40)
+        self.put("app/segments/old", age=9000)
+        self.cloud.fail["uploads"] = 503
+        self.run_pass(self.up)
+        self.assertLess(self.saved()["keptBefore"], before["keptBefore"])
+        self.assertEqual(self.saved()["at"], before["at"])
+
+    def test_a_clock_that_goes_back_after_the_last_part_of_a_look_counts_too(self):
+        real, named = m.scan, []
+
+        def look(*args):
+            yield from real(*args)
+            if args[3]:
+                self.ahead -= 5 * 3600
+                named.append(time.time())
+
+        self.ahead += m.RENEW_SECONDS // 2
+        with mock.patch.object(m, "scan", look):
+            self.run_pass(self.up)
+        self.assertGreater(self.saved()["keptBefore"], 0)
+        self.assertLess(self.saved()["keptBefore"], named[0])
+
+    def test_a_small_step_of_the_clock_does_not_let_an_error_move_merods_time_on(self):
+        self.put("app/segments/bad" + "\x01" * 40)
+        self.up.kept = {"keptBefore": 5, "at": int(time.time()) + 60}
+        self.assertEqual(self.run_pass(self.up), "file-unreadable")
+        self.assertEqual(self.saved()["keptBefore"], 5)
+
     def test_a_restart_with_a_clock_that_went_back_takes_merods_time_back(self):
         self.run_pass(self.up)
         self.assertGreater(self.saved()["keptBefore"], 0)
