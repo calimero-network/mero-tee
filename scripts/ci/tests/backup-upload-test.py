@@ -1533,6 +1533,15 @@ class Renewal(Case):
             self.assertEqual(self.run_pass(self.up), "state-unwritable")
         self.assertFalse((self.home / "state.json").exists())
 
+    def test_a_time_only_the_folder_did_not_take_does_not_hide_a_lost_tar(self):
+        self.up.kept = {"keptBefore": 0, "at": 0}
+        with mock.patch.object(m.os, "fsync", side_effect=[None, OSError]), self.assertRaises(m.Failed):
+            self.up.keep_before(5, 5)
+        self.assertEqual(self.saved()["keptBefore"], 5)
+        with self.full_disk(), self.assertRaises(m.Failed):
+            self.up.keep_before(0, 6)
+        self.assertFalse((self.home / "state.json").exists())
+
     def test_a_lost_tar_that_could_not_be_noted_is_not_told_as_kept(self):
         for broken in (mock.patch.object(m.Uploader, "keep_before", side_effect=m.Failed("state-unwritable")),
                        mock.patch.object(m.PartList, "renewed", side_effect=m.Failed("state-unwritable"))):

@@ -789,7 +789,7 @@ class Uploader:
             self.save()
         except Failed:
             self.kept = told
-            if before < told["keptBefore"]:
+            if not before or before < told["keptBefore"]:  # `told` may be older than what the file says
                 self.kept = {"keptBefore": 0, "at": 0}
                 with contextlib.suppress(OSError):
                     os.unlink(self.state_file)
