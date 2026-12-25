@@ -17,8 +17,14 @@ at any moment. scripts/ci/tests/fixtures/ has an example. Another layout needs
 another STATE_FORMAT.
 
 The directory may hold any number of files: only the MAX_WAITING that wait the
-longest are kept in memory, and the next ones once those are uploaded. New files
-wait while MAX_DONE uploaded ones are still there; merod removing some ends that.
+longest are kept in memory, and the next ones once those are uploaded. New state
+backups wait while MAX_DONE uploaded ones are still there; merod removing some
+ends that.
+
+The bytes of apps' files, `{app}/segments/{name}`, are parts: one file for each
+16 MiB, and at least one for every file of an app. There may be far more of them
+than of state backups, so they go after those, in tars of their own, and are
+listed in PARTS_FILE beside STATE_FILE, which has no limit and merod never reads.
 
 Environment: BACKUP_DIR, BACKUP_UPLOAD_URL, STATE_FILE, NODE_KEY_FILE.
 """
@@ -32,6 +38,7 @@ import json
 import math
 import os
 import random
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -54,7 +61,7 @@ CHUNK = 2**20
 BYTES_PER_SECOND = 64 * 2**20
 REPORT_SECONDS = 300  # a report this often also while one large file is on its way
 LOST_SECONDS = 3600  # how long a file lost before its upload stays an error: mdma's alert needs 30 minutes
-MANY_FILES = 100_000  # an error from here on: merod is not removing what it should
+MANY_FILES = 100_000  # state backups, an error from here on: merod is not removing what it should
 MAX_WAITING = 50_000
 MAX_EXPECTED = 100_000  # paths: MAX_WAITING snapshots, each with its manifest
 MAX_FOLDERS = 100_000  # waiting to be read: merod makes one for each app
@@ -63,6 +70,10 @@ MAX_DONE = 200_000
 MAX_PATH = 240  # as written there, quotes included: merod's longest is 194
 HTTP_TIMEOUT_SECONDS = 60
 STATE_FORMAT = 1  # merod removes nothing for a number it does not know
+SEGMENTS = "segments"  # merod's name for the folder of an app's parts
+PARTS_FILE = "parts.db"
+PARTS_REST = 20  # times as long as reading the parts' folders took, until about when they are read again
+ROWS = 10_000  # of the parts' list, read at once
 MAX_ANSWER_BYTES = 65536
 BUCKET_HOST = "storage.googleapis.com"
 # 64 fixed bytes first, as in TLS 1.3, so no TLS handshake can pass as a request.
@@ -128,10 +139,17 @@ def listable(path, seen):
     return len(json.dumps(path)) <= MAX_PATH and 0 <= seen[1] < 2**63
 
 
-def scan(root, now, errors):
+def is_part(path):
+    """Whether the file is in an app's folder of parts. A file by that folder's own name is none."""
+    app, folder, name = (path.split("/", 2) + ["", ""])[:3]
+    return folder == SEGMENTS and path != f"{app}/{folder}"
+
+
+def scan(root, now, errors, parts=False):
     """Each finished file under `root`: its relative path, [size, mtime_ns], and the same of its other half.
 
-    A snapshot and its manifest are halves of one backup. What is wrong with others is added to `errors`."""
+    Only the apps' `parts`, or only what is none. A snapshot and its manifest are halves of one backup.
+    What is wrong with others is added to `errors`."""
     folders = [""]
     while folders:
         folder = folders.pop()
@@ -142,19 +160,25 @@ def scan(root, now, errors):
                     for name in (entry.name for entry in entries):
                         if name.startswith(".") or name.endswith(".tmp") or name == "lost+found":
                             continue
+                        if parts and not folder:
+                            name += f"/{SEGMENTS}"
                         path = f"{folder}/{name}" if folder else name
                         try:
                             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                        except FileNotFoundError:
+                        except (FileNotFoundError, NotADirectoryError):
                             continue
                         except OSError:
                             errors.add("file-unreadable")
                             continue
                         if stat.S_ISDIR(info.st_mode):
+                            if not parts and is_part(f"{path}/"):
+                                continue
                             if listable(path, [0, 0]) and len(folders) < MAX_FOLDERS:
                                 folders.append(path)
                             else:
                                 errors.add("file-unreadable")
+                        elif parts and not folder:
+                            continue
                         elif seen := finished(info, now):
                             if listable(path, seen):
                                 yield path, seen, other_half(fd, path, now)
@@ -290,6 +314,217 @@ class Mdma:
         return answer.get("confirmed") is True, answer["bucket"]
 
 
+class PartList:
+    """The uploaded parts, {path: [size, mtime_ns, uploaded_at]}, on disk. Safe to lose: they are uploaded once more."""
+
+    def __init__(self, file, url, bucket):
+        self.file, self.url, self.db = file, url, None
+        self.uploads_to(bucket)
+
+    def uploads_to(self, bucket):
+        """What another bucket or mdma holds is taken off the list before it is next read. None: not known yet."""
+        self.bucket, self.checked = bucket, False
+
+    def _run(self, work):
+        try:
+            if self.db is None:
+                self.db, self.checked = sqlite3.connect(self.file), False
+            with self.db:
+                if not self.checked:
+                    self._check()
+                result = work(self.db)
+            self.checked = True
+            return result
+        except sqlite3.Error as error:
+            log(f"the list of uploaded parts: {type(error).__name__}")
+            if self.db is not None:
+                self.db.close()
+                self.db = None
+            if not isinstance(error, sqlite3.OperationalError):  # damaged, not a full or failing disk
+                with contextlib.suppress(OSError):
+                    os.unlink(self.file)
+            raise Failed("state-unwritable") from error
+
+    def _check(self):
+        self.db.execute("CREATE TABLE IF NOT EXISTS place (url TEXT, bucket TEXT)")
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS done"
+            " (path TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER, uploaded_at INTEGER) WITHOUT ROWID"
+        )
+        url, bucket = self.db.execute("SELECT url, bucket FROM place").fetchone() or (None, None)
+        if url != self.url or self.bucket not in (None, bucket):
+            self.db.execute("DELETE FROM done")
+            self.db.execute("DELETE FROM place")
+            self.db.execute("INSERT INTO place VALUES (?, ?)", (self.url, self.bucket))
+
+    def get(self, path):
+        query = "SELECT size, mtime_ns, uploaded_at FROM done WHERE path = ?"
+        row = self._run(lambda db: db.execute(query, (path,)).fetchone())
+        return row and list(row)
+
+    def __contains__(self, path):
+        return self.get(path) is not None
+
+    def __len__(self):
+        return self._run(lambda db: db.execute("SELECT count(*) FROM done").fetchone()[0])
+
+    def check_writable(self):
+        self._run(lambda db: db.execute("UPDATE place SET url = url"))
+
+    def update(self, entries):
+        rows = [(path, *entry) for path, entry in entries.items()]
+        self._run(lambda db: db.executemany("INSERT OR REPLACE INTO done VALUES (?, ?, ?, ?)", rows))
+
+    def drop(self, gone):
+        """Take those off the list whose path is `gone`."""
+        after, query = "", "SELECT path FROM done WHERE path > ? ORDER BY path LIMIT ?"
+        while rows := self._run(lambda db, after=after: db.execute(query, (after, ROWS)).fetchall()):
+            paths = [row for row in rows if gone(*row)]
+            self._run(lambda db, paths=paths: db.executemany("DELETE FROM done WHERE path = ?", paths))
+            after = rows[-1][0]
+
+
+class Queue:
+    """The files of one kind, state backups or parts: which are uploaded, and which wait."""
+
+    def __init__(self, root, done, parts=False):
+        self.root, self.done, self.parts = root, done, parts
+        self.waiting = []  # (since when, path, {path: [size, mtime_ns]} of what goes together), oldest first
+        self.more = math.inf  # since when files wait that only the next look finds
+        self.held = math.inf  # since when files wait that cannot go now
+        self.skipped = set()
+        self.refused = {}  # {path: ([size, mtime_ns], UTC day)}: over what mdma still allowed that day
+        self.expected = set()  # not uploaded when last seen: must still be there
+        self.errors = set()  # what the last look found wrong
+        self.looked = False  # since anything of it was uploaded
+        self.due = -math.inf  # when to look again
+
+    def since(self, entry, seen, now):
+        """Since when a file waits: not uploaded as it is now, or not for a week. None when it does not."""
+        if entry is None or entry[:2] != seen:
+            return seen[1] // 10**9
+        return None if 0 <= now - entry[2] < REFRESH_SECONDS else entry[2] + REFRESH_SECONDS
+
+    def oldest(self, leaving):
+        waits = (since for since, path, files in self.waiting if leaving.get(path) != files[path])
+        return min(min(waits, default=math.inf), self.more, self.held)
+
+    def room(self):
+        return math.inf if self.parts else MAX_DONE - len(self.done)
+
+    def full(self):
+        return self.room() < 2  # none for a snapshot and its manifest
+
+    def next_batch(self):
+        """The longest-waiting files that fit in one object; a larger file goes alone."""
+        batch, total, room = {}, 0, self.room()
+        for _, _, files in self.waiting:
+            if batch and len(batch) + len(files) > BATCH_FILES:
+                break
+            if any(path in self.skipped for path in files):
+                continue
+            new = 0 if self.parts else sum(path not in self.done for path in files)
+            if new > max(0, room):
+                continue
+            size = sum(seen[0] for seen in files.values())
+            if batch and total + size > BATCH_BYTES:
+                break
+            batch |= files
+            total += size
+            room -= new
+        return batch
+
+    def uploaded(self, files, at, now):
+        self.done.update({path: [*seen, at] for path, seen in files.items()})
+        self.waiting = [w for w in self.waiting if self.since(self.done.get(w[1]), w[2][w[1]], now) is not None]
+
+    def unconfirmed(self, path, seen):
+        return (self.done.get(path) or [])[:2] != seen
+
+    def gone(self, path):
+        """Whether the file is not there any more, rather than unreadable now."""
+        try:
+            os.lstat(os.path.join(self.root, path))
+        except (FileNotFoundError, NotADirectoryError):
+            return True
+        except OSError:
+            pass
+        return False
+
+    def look(self, inflight):
+        """Read the backup directory: what waits the longest, and what is wrong with it (`errors`).
+
+        Whether a file disappeared that was not uploaded, and whether files left `done`."""
+        now, began, errors, count, listed, here = time.time(), time.monotonic(), set(), 0, 0, set()
+        self.expected |= {
+            path
+            for _, _, files in self.waiting
+            for path, seen in files.items()
+            if path not in inflight and self.unconfirmed(path, seen)
+        }
+        if len(self.expected) > MAX_EXPECTED:
+            errors.add("too-many-files")
+            self.expected = set(itertools.islice(self.expected, MAX_EXPECTED))
+        today = int(now // 86400)
+        self.refused = {path: refusal for path, refusal in self.refused.items() if refusal[1] == today}
+        self.waiting, self.more, self.held = [], math.inf, math.inf
+        full = self.full()
+        for path, seen, other in scan(self.root, now, errors, self.parts):
+            count += 1
+            entry = self.done.get(path)
+            if entry is not None:
+                listed += 1
+                if not self.parts:
+                    here.add(hash(path))  # not the path, of which there may be MAX_DONE
+            since = self.since(entry, seen, now)
+            if since is None:
+                continue
+            files = {path: seen}
+            if path.endswith(SNAPSHOT):
+                # Only together: without its manifest a restore cannot check it.
+                files[path + MANIFEST] = other
+            elif other and self.since(self.done.get(path.removesuffix(MANIFEST)), other, now) is not None:
+                continue  # goes with its snapshot
+            large = None not in files.values() and sum(half[0] for half in files.values()) > MAX_BYTES
+            if large:
+                errors.add("file-too-large")
+            refused = any(self.refused.get(path) == (seen, today) for path, seen in files.items())
+            if refused:
+                errors.add("over-limit")
+            unfit = large or refused or None in files.values()
+            if unfit or (full and entry is None) or not self.skipped.isdisjoint(files):
+                self.held = min(self.held, since)
+                continue
+            self.waiting.append((since, path, files))
+            if len(self.waiting) == 2 * MAX_WAITING:
+                self.keep_oldest()
+        self.keep_oldest()
+        left = listed < len(self.done)
+        if left and self.parts:
+            self.done.drop(self.gone)
+        elif left:
+            self.done = {p: entry for p, entry in self.done.items() if hash(p) in here or p in inflight}
+        self.looked = True
+        if full and not self.full():
+            self.more, self.looked = min(self.more, self.held), False
+        if count > MANY_FILES and not self.parts:
+            errors.add("too-many-files")
+        found = {path for _, _, files in self.waiting for path in files}
+        missing = {path for path in self.expected if path not in found}
+        self.expected = {path for path in missing if not self.gone(path)}
+        self.errors = errors
+        if self.parts:
+            ended = time.monotonic()
+            self.due = ended + PARTS_REST * (ended - began) - PASS_SECONDS  # every pass while it is quick
+        return len(self.expected) < len(missing), left
+
+    def keep_oldest(self):
+        self.waiting.sort(key=lambda w: w[:2])
+        if len(self.waiting) > MAX_WAITING:
+            self.more = min(self.more, self.waiting[MAX_WAITING][0])
+            del self.waiting[MAX_WAITING:]
+
+
 class Uploader:
     def __init__(self, root, state_file, mdma):
         self.root, self.state_file, self.mdma = root, state_file, mdma
@@ -298,20 +533,17 @@ class Uploader:
                 state = json.load(file)
             if (state["format"], state["url"]) != (STATE_FORMAT, mdma.url):
                 raise ValueError("another format or mdma")
-            self.done, self.inflight, self.bucket = state["done"], state["inflight"], state["bucket"]
+            done, self.inflight, self.bucket = state["done"], state["inflight"], state["bucket"]
         except (OSError, ValueError, KeyError, TypeError):
             # Safe to lose: every file still there is uploaded once more.
             log("no upload state for this mdma; starting from none")
-            self.done, self.inflight, self.bucket = {}, None, None
+            done, self.inflight, self.bucket = {}, None, None
             # Now, not with the first save: merod must not go by it meanwhile.
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(state_file)
-        self.waiting = []  # (since when, path, {path: [size, mtime_ns]} of what goes together), oldest first
-        self.more = math.inf  # since when files wait that only the next look finds
-        self.held = math.inf  # since when files wait that cannot go now
-        self.skipped = set()
-        self.refused = {}  # {path: ([size, mtime_ns], UTC day)}: over what mdma still allowed that day
-        self.expected = set()  # not uploaded when last seen: must still be there
+        self.state = Queue(root, done)
+        parts_file = os.path.join(os.path.dirname(state_file), PARTS_FILE)
+        self.parts = Queue(root, PartList(parts_file, mdma.url, self.bucket), parts=True)
         self.lost_at = None
         self.error = self.last_error = None
         self.told, self.told_at = False, time.monotonic()
@@ -322,7 +554,7 @@ class Uploader:
             "format": STATE_FORMAT,
             "url": self.mdma.url,
             "bucket": self.bucket,
-            "done": self.done,
+            "done": self.state.done,
             "inflight": self.inflight,
         }
         try:
@@ -339,16 +571,8 @@ class Uploader:
         except OSError as error:
             raise Failed("state-unwritable") from error
 
-    def since(self, path, seen, now):
-        """Since when the file waits: not uploaded as it is now, or not for a week. None when it does not."""
-        entry = self.done.get(path)
-        if entry is None or entry[:2] != seen:
-            return seen[1] // 10**9
-        return None if 0 <= now - entry[2] < REFRESH_SECONDS else entry[2] + REFRESH_SECONDS
-
     def pending_since(self, now, leaving):
-        waits = [since for since, path, files in self.waiting if leaving.get(path) != files[path]]
-        oldest = min(*waits, self.more, self.held) if waits else min(self.more, self.held)
+        oldest = min(self.state.oldest(leaving), self.parts.oldest(leaving))
         return None if oldest == math.inf else max(0, min(int(now), oldest))
 
     def disk_free_percent(self):
@@ -367,34 +591,18 @@ class Uploader:
         )
         self.told, self.told_at = True, time.monotonic()
         if bucket != self.bucket:
-            before = self.bucket, self.done
-            if self.done:
-                self.more = int(time.time())
+            before = self.bucket, self.state.done
+            if self.state.done:
+                self.state.more, self.state.looked = int(time.time()), False
                 log("mdma uses another bucket; uploading everything to it")
-            self.bucket, self.done = bucket, {}
+            self.bucket, self.state.done = bucket, {}
             try:
                 self.save()  # merod must not go by what another bucket holds
             except Failed:
-                self.bucket, self.done = before
+                self.bucket, self.state.done = before
                 raise
+            self.parts.done.uploads_to(bucket)
         return confirmed
-
-    def next_batch(self):
-        """The longest-waiting files that fit in one object; a larger file goes alone."""
-        batch, total, room = {}, 0, MAX_DONE - len(self.done)
-        for _, _, files in self.waiting:
-            if batch and len(batch) + len(files) > BATCH_FILES:
-                break
-            new = sum(path not in self.done for path in files)
-            if any(path in self.skipped for path in files) or new > max(0, room):
-                continue
-            size = sum(seen[0] for seen in files.values())
-            if batch and total + size > BATCH_BYTES:
-                break
-            batch |= files
-            total += size
-            room -= new
-        return batch
 
     def paced(self, chunks):
         """`chunks` at BYTES_PER_SECOND at most, with a report to mdma now and then."""
@@ -413,6 +621,7 @@ class Uploader:
     def settle(self):
         """Whether the object last sent is in the bucket, as mdma sees it; its files are then done."""
         sent, files = self.inflight, self.inflight["files"]
+        queue = self.parts if is_part(next(iter(files))) else self.state
         try:
             confirmed = self.tell(
                 self.error or self.last_error, {k: sent[k] for k in ("object", "md5", "size")}, files
@@ -422,103 +631,48 @@ class Uploader:
             if getattr(failure, "status", None) not in (403, 422):
                 raise
             confirmed = False
+        self.inflight = None  # also when the list of parts fails next, or no state backup would go any more
         if confirmed:
             now = time.time()
-            at = min(sent["at"], int(now))  # the clock may have been set back since
-            self.done |= {path: [*seen, at] for path, seen in files.items()}
-            self.waiting = [w for w in self.waiting if self.since(w[1], w[2][w[1]], now) is not None]
-        self.inflight = None
+            queue.uploaded(files, min(sent["at"], int(now)), now)  # the clock may have been set back since
         # merod may remove a file once an earlier upload of it was confirmed.
-        if any(self.gone(path) and self.done.get(path, [])[:2] != seen for path, seen in files.items()):
+        if any(queue.gone(path) and queue.unconfirmed(path, seen) for path, seen in files.items()):
             self.lost()
         self.save()
         return confirmed
-
-    def gone(self, path):
-        """Whether the file is not there any more, rather than unreadable now."""
-        try:
-            os.lstat(os.path.join(self.root, path))
-        except (FileNotFoundError, NotADirectoryError):
-            return True
-        except OSError:
-            pass
-        return False
 
     def lost(self):
         log("a file disappeared before it was uploaded")
         self.lost_at = time.monotonic()
         self.error = "file-lost"
 
-    def look(self):
-        """Read the backup directory: what waits the longest, and what is wrong with it."""
-        now, errors, count, here = time.time(), set(), 0, set()
-        inflight = self.inflight["files"] if self.inflight else {}
-        self.expected |= {
-            path
-            for _, _, files in self.waiting
-            for path, seen in files.items()
-            if path not in inflight and self.done.get(path, [])[:2] != seen
-        }
-        if len(self.expected) > MAX_EXPECTED:
-            errors.add("too-many-files")
-            self.expected = set(itertools.islice(self.expected, MAX_EXPECTED))
-        today = int(now // 86400)
-        self.refused = {path: refusal for path, refusal in self.refused.items() if refusal[1] == today}
-        self.waiting, self.more, self.held = [], math.inf, math.inf
-        full = self.full()
-        for path, seen, other in scan(self.root, now, errors):
-            count += 1
-            if path in self.done:
-                here.add(hash(path))  # not the path, of which there may be MAX_DONE
-            since = self.since(path, seen, now)
-            if since is None:
-                continue
-            files = {path: seen}
-            if path.endswith(SNAPSHOT):
-                # Only together: without its manifest a restore cannot check it.
-                files[path + MANIFEST] = other
-            elif other and self.since(path.removesuffix(MANIFEST), other, now) is not None:
-                continue  # goes with its snapshot
-            large = None not in files.values() and sum(half[0] for half in files.values()) > MAX_BYTES
-            if large:
-                errors.add("file-too-large")
-            refused = any(self.refused.get(path) == (seen, today) for path, seen in files.items())
-            if refused:
-                errors.add("over-limit")
-            unfit = large or refused or None in files.values()
-            if unfit or (full and path not in self.done) or not self.skipped.isdisjoint(files):
-                self.held = min(self.held, since)
-                continue
-            self.waiting.append((since, path, files))
-            if len(self.waiting) == 2 * MAX_WAITING:
-                self.keep_oldest()
-        self.keep_oldest()
-        if len(here) < len(self.done):
-            self.done = {p: entry for p, entry in self.done.items() if hash(p) in here or p in inflight}
+    def look(self, queue):
+        lost, left = queue.look(self.inflight["files"] if self.inflight else {})
+        if left and queue is self.state:
             self.save()  # a restart, and merod, see the same
-        if full and not self.full():
-            self.more = min(self.more, self.held)
-        if count > MANY_FILES:
-            errors.add("too-many-files")
-        if errors:
-            log(f"in the backup directory: {', '.join(sorted(errors))}")
-            self.error = min(errors)
-        found = {path for _, _, files in self.waiting for path in files}
-        missing = {path for path in self.expected if path not in found}
-        self.expected = {path for path in missing if not self.gone(path)}
-        if len(self.expected) < len(missing):
+        if queue.errors:
+            log(f"in the backup directory: {', '.join(sorted(queue.errors))}")
+            self.error = min(queue.errors)
+        if lost:
             self.lost()
         elif self.lost_at is not None and time.monotonic() - self.lost_at < LOST_SECONDS:
             self.error = "file-lost"
 
-    def full(self):
-        return len(self.done) > MAX_DONE - 2  # no room for a snapshot and its manifest
-
-    def keep_oldest(self):
-        self.waiting.sort(key=lambda w: w[:2])
-        if len(self.waiting) > MAX_WAITING:
-            self.more = min(self.more, self.waiting[MAX_WAITING][0])
-            del self.waiting[MAX_WAITING:]
+    def next_batch(self):
+        """What to upload next, and from which queue: parts only while no state backup can go."""
+        for queue in (self.state, self.parts):
+            if queue is self.parts:
+                if time.monotonic() >= queue.due:
+                    self.look(queue)
+                elif queue.errors:
+                    self.error = min(queue.errors)
+            batch = queue.next_batch()
+            if not batch and queue.more != math.inf and not queue.looked:
+                self.look(queue)
+                batch = queue.next_batch()
+            if batch:
+                return queue, batch
+        return None, {}
 
     def upload(self, batch, now):
         sha256, md5, size = hashlib.sha256(), hashlib.md5(usedforsecurity=False), 0
@@ -555,21 +709,19 @@ class Uploader:
 
     def run_pass(self):
         """Upload everything due, then tell mdma how it stands, also when nothing was."""
-        self.error, self.told, self.skipped = None, False, set()
+        self.error, self.told = None, False
+        self.state.skipped, self.parts.skipped = set(), set()
         try:
-            self.look()
+            self.look(self.state)
             if self.inflight:
                 self.settle()
-            looked = False
             while True:
-                batch = self.next_batch()
+                queue, batch = self.next_batch()
                 if not batch:
-                    if looked or self.more == math.inf:
-                        break
-                    self.look()
-                    looked = True
-                    continue
-                looked = False
+                    break
+                queue.looked = False
+                if queue is self.parts:
+                    self.parts.done.check_writable()  # or the same parts would leave again every minute
                 try:
                     self.upload(batch, time.time())
                 except Refused as refusal:
@@ -578,17 +730,19 @@ class Uploader:
                         raise
                     # Read again only tomorrow, when mdma counts anew; what is smaller may still go today.
                     log(f"{size} bytes are over what mdma still allows today")
-                    self.refused |= {path: (seen, int(time.time() // 86400)) for path, seen in batch.items()}
-                    self.skipped |= batch.keys()
+                    queue.refused |= {path: (seen, int(time.time() // 86400)) for path, seen in batch.items()}
+                    queue.skipped |= batch.keys()
                     self.error = str(refusal)
                 except FileChanged as changed:
                     # Left for the next pass, so one unreadable file never holds up the rest.
                     log("a file changed or could not be read")
                     self.inflight = None
                     path = changed.args[0]
-                    self.skipped.add(path)
+                    queue.skipped.add(path)
                     if os.path.lexists(os.path.join(self.root, path)):
                         self.error = "file-changed"
+                if queue is self.parts:
+                    self.look(self.state)  # merod may have written some meanwhile
         except Failed as failure:
             self.error = str(failure)
         except Exception as failure:  # noqa: BLE001 - the text may hold a file's name

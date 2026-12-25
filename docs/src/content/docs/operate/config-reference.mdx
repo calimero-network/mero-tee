@@ -279,6 +279,11 @@ files to a bucket. The node holds no cloud credential:
    written to `merod.env` as `MEROD_BACKUP_UPLOAD_STATE`, and the URL as
    `MEROD_BACKUP_UPLOAD_URL`, so that a merod that removes old backups removes
    only files listed there as uploaded to this mdma.
+6. The bytes of apps' files (`{app}/segments/{name}`, one file for each 16 MiB
+   and at least one for every file of an app) go in tars of their own, and only
+   while no other backup waits: after each such tar it looks for new ones. They
+   are **not** listed in `state.json` but in `parts.db` beside it, which has no
+   limit and which merod does not read.
 
 | Metadata key | Value | When absent |
 | --- | --- | --- |
@@ -288,7 +293,7 @@ A finished file is a regular file whose name does not start with `.` or end in
 `.tmp` and that has not changed for 5 seconds. Links are never followed. The
 helper deletes nothing. With over 100,000 files in the directory it reports an
 error and goes on, oldest files first. New files wait only while 200,000
-uploaded ones are still there. It reads at most 64 MiB/s, and each file twice,
+uploaded ones are still there. Files under `segments/` count for neither. It reads at most 64 MiB/s, and each file twice,
 so one leaves at half that.
 
 mdma allows each node an amount per day (UTC). A file, or a `.snap` with its
