@@ -1026,6 +1026,21 @@ class FileParts(Case):
             self.assertEqual(self.run_pass(up), "file-changed")
         self.assertEqual([tar[0] for tar in self.tars()][:2], ["app/segments/000", "app/1.snap"])
 
+    def test_a_state_backup_that_cannot_be_read_is_tried_once_more_not_after_every_tar(self):
+        self.parts(6)
+        self.snapshot("1")
+        up, stream, tries = self.uploader(), m.tar_stream, []
+
+        def broken(root, batch):
+            if "app/1.snap" in batch:
+                tries.append(1)
+                raise m.FileChanged("app/1.snap")
+            return stream(root, batch)
+
+        with mock.patch.object(m, "BATCH_BYTES", 6), mock.patch.object(m, "tar_stream", broken):
+            self.assertEqual(self.run_pass(up), "file-changed")
+        self.assertEqual((len(tries), self.cloud.puts), (2, 6))
+
     def test_new_parts_now_and_then_do_not_keep_a_pass_from_ending(self):
         self.parts(1)
         up, upload = self.uploader(), m.Uploader.upload
@@ -1272,6 +1287,12 @@ class Renewal(Case):
                 self.run_pass(self.up)
         self.assertIsNone(self.run_pass(self.up))
 
+    def test_a_refused_one_is_asked_for_once_in_a_pass(self):
+        self.days(1)
+        self.cloud.refused.add(self.tar)
+        self.assertEqual(self.run_pass(self.up), "renewal-failed")
+        self.assertEqual(self.cloud.renewed, [[self.tar]])
+
     def test_renewals_go_on_while_no_state_backup_can_leave(self):
         self.days(1)
         self.put("app/1")
@@ -1303,6 +1324,49 @@ class Renewal(Case):
                 mock.patch.object(m.time, "monotonic", lambda: clock[0]):
             self.assertIsNone(self.run_pass(self.up))
         self.assertEqual(len(self.cloud.renewed), 2)
+
+    def test_renewals_go_on_in_a_pass_of_many_days(self):
+        with mock.patch.object(m, "BATCH_BYTES", 100):
+            for n in range(10, 14):
+                self.put(f"app/segments/{n}", b"x" * 100)
+            upload = m.Uploader.upload
+
+            def slow(*args):
+                upload(*args)
+                self.days(1)
+
+            with mock.patch.object(m.Uploader, "upload", slow):
+                self.assertIsNone(self.run_pass(self.up))
+        self.assertEqual(len([r for r in self.cloud.renewed if self.tar in r]), 4)
+
+    def test_an_unexpected_error_in_a_renewal_ends_nothing_else(self):
+        self.days(1)
+        self.put("app/1")
+        for uploads in (None, 503):
+            self.cloud.fail = {"uploads": uploads} if uploads else {}
+            with mock.patch.object(m.Mdma, "renew", side_effect=OSError):
+                self.assertEqual(self.run_pass(self.up), "mdma-refused" if uploads else "internal")
+            self.put("app/2")
+        self.assertIn("app/1", self.paths())
+
+    def test_renewals_go_on_after_an_unexpected_error(self):
+        self.days(1)
+        with mock.patch.object(m.Uploader, "look", side_effect=ValueError):
+            self.assertEqual(self.run_pass(self.up), "internal")
+        self.assertEqual(self.cloud.renewed, [[self.tar]])
+
+    def test_small_tars_stay_while_nothing_can_replace_them(self):
+        self.days(1)
+        self.put("app/1")
+        self.cloud.fail["uploads"] = 503
+        with mock.patch.object(m, "MANY_SMALL", 1):
+            self.assertEqual(self.run_pass(self.up), "mdma-refused")
+        self.assertEqual(self.cloud.renewed, [[self.tar]])
+
+    def test_a_tar_full_of_tiny_parts_is_not_a_small_one(self):
+        with mock.patch.object(m, "MANY_SMALL", 1), mock.patch.object(m, "SMALL_TAR", 4 * m.MEMBER_BYTES):
+            self.assertIsNone(self.run_pass(self.up))
+        self.assertEqual(self.cloud.puts, 1)
 
     def test_many_small_tars_are_packed_into_one(self):
         with mock.patch.object(m, "MANY_SMALL", 4):
@@ -1403,6 +1467,7 @@ class Renewal(Case):
         self.assertAlmostEqual(self.saved()["keptBefore"], now + 86400 + m.KEPT_SECONDS - m.PARTS_MARGIN, delta=60)
 
     def test_merod_may_delete_none_once_a_renewal_is_three_days_late_or_the_bucket_is_another(self):
+        self.run_pass(self.up)
         self.cloud.fail["renew"] = 503
         self.days(2)
         self.run_pass(self.up)
@@ -1453,6 +1518,36 @@ class Renewal(Case):
         self.assertFalse((self.home / "state.json").exists())
         self.run_pass(self.up)
         self.assertAlmostEqual(self.saved()["keptBefore"], time.time() - 9000, delta=60)
+
+    def full_disk(self):
+        return mock.patch.object(m.os, "fsync", side_effect=OSError)
+
+    def test_a_time_that_could_not_be_moved_on_does_not_hide_a_lost_tar(self):
+        self.run_pass(self.up)
+        self.ahead += 2 * m.KEPT_SECONDS
+        with self.full_disk():
+            self.assertEqual(self.run_pass(self.up), "state-unwritable")
+            self.assertGreater(self.saved()["keptBefore"], 0)
+            self.days(1)
+            self.cloud.gone.add(self.tar)
+            self.assertEqual(self.run_pass(self.up), "state-unwritable")
+        self.assertFalse((self.home / "state.json").exists())
+
+    def test_a_lost_tar_that_could_not_be_noted_is_not_told_as_kept(self):
+        for broken in (mock.patch.object(m.Uploader, "keep_before", side_effect=m.Failed("state-unwritable")),
+                       mock.patch.object(m.PartList, "renewed", side_effect=m.Failed("state-unwritable"))):
+            self.setUp()
+            self.run_pass(self.up)
+            self.days(1)
+            self.cloud.gone.add(self.tar)
+            self.up.kept = {"keptBefore": 0, "at": 0}
+            with broken:
+                self.run_pass(self.up)
+            self.cloud.fail["renew"] = 503
+            self.ahead += 2 * m.KEPT_SECONDS
+            self.run_pass(self.uploader())
+            self.run_pass(self.up)
+            self.assertEqual(self.up.kept["keptBefore"], 0)
 
     def test_what_a_look_could_not_read_does_not_move_merods_time_on(self):
         self.run_pass(self.up)

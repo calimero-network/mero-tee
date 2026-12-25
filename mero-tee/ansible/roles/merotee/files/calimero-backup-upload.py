@@ -87,6 +87,7 @@ RENEW_REQUESTS = 10  # in a row, or for a minute, before other work goes on
 # merod goes by `at` for 7 days, and what it deletes must stay restorable for 35 of the bucket's 45.
 LATE_SECONDS = 3 * 86400
 SMALL_TAR, MANY_SMALL = 8 * 2**20, 500  # so many tars below that size are packed into fewer
+MEMBER_BYTES = 1024  # of a tar for each file beside its content, so one full of tiny files is not small
 PARTS_MARGIN = 3600  # far longer than merod takes from a part's last byte to its final name
 KEPT_SECONDS = 600  # how often merod is told a later `keptBefore`
 MAX_ANSWER_BYTES = 65536
@@ -403,25 +404,33 @@ class PartList:
         """The object `name`, uploaded `at`, holds `files`. Of the same twice, after a crash, `due` lets one go."""
 
         def work(db):
-            row = (name, sum(size for size, _ in files.values()), at)
+            row = (name, sum(size + MEMBER_BYTES for size, _ in files.values()), at)
             tar = db.execute("INSERT INTO tar (object, bytes, renewed_at) VALUES (?, ?, ?)", row).lastrowid
             rows = [(path, *seen, tar) for path, seen in files.items()]
             db.executemany("INSERT OR REPLACE INTO done VALUES (?, ?, ?, ?)", rows)
 
         self._run(work)
 
-    def due(self, now, refused=frozenset()):
-        """{object: id} of the tars to renew next, but for the `refused`. Those too little of is wanted are let go."""
+    @staticmethod
+    def let_go(db, tar):
+        """Its parts wait for a new tar; until that is there they are only in the old one."""
+        db.execute("UPDATE done SET tar = NULL WHERE tar = ?", (tar,))
+        db.execute("DELETE FROM tar WHERE id = ?", (tar,))
 
-        def let_go(db, tar):
-            db.execute("UPDATE done SET tar = NULL WHERE tar = ?", (tar,))
-            db.execute("DELETE FROM tar WHERE id = ?", (tar,))
+    def merge(self):
+        """Let the small tars go once they are many."""
 
         def work(db):
             small = db.execute("SELECT id FROM tar WHERE bytes < ?", (SMALL_TAR,)).fetchall()
-            if len(small) >= MANY_SMALL:
-                for (tar,) in small:
-                    let_go(db, tar)
+            for (tar,) in small if len(small) >= MANY_SMALL else ():
+                self.let_go(db, tar)
+
+        self._run(work)
+
+    def due(self, now, refused=frozenset()):
+        """{object: id} of the tars to renew next, but for the `refused`. Those too little of is wanted are let go."""
+
+        def work(db):
             found = {}
             tars = db.execute(
                 "SELECT id, object, bytes FROM tar WHERE renewed_at NOT BETWEEN ? AND ? ORDER BY renewed_at LIMIT ?",
@@ -429,11 +438,12 @@ class PartList:
             ).fetchall()
             tars = [row for row in tars if row[1] not in refused][:RENEW_OBJECTS]
             for tar, name, size in tars:
-                count, wanted = db.execute("SELECT count(*), sum(size) FROM done WHERE tar = ?", (tar,)).fetchone()
-                if count and 2 * wanted >= size:
+                query = "SELECT coalesce(sum(size + ?), 0) FROM done WHERE tar = ?"
+                wanted = db.execute(query, (MEMBER_BYTES, tar)).fetchone()[0]
+                if wanted and 2 * wanted >= size:
                     found[name] = tar
                 else:
-                    let_go(db, tar)
+                    self.let_go(db, tar)
             return found, len(tars)
 
         return self._run(work)
@@ -637,6 +647,7 @@ class Uploader:
         self.parts = Queue(root, PartList(parts_file, mdma.url, self.bucket), parts=True)
         self.renewed_at = None  # the oldest renewal of a tar of parts, as last read
         self.renewing = True  # False for the rest of a pass in which it failed
+        self.unsure = False  # what the bucket still holds could not be found out in this pass
         self.unkept = set()  # tars refused a renewal: tried again once every other had its turn
         self.parts_seen = False  # looked at in this pass
         self.lost_at = None
@@ -763,8 +774,9 @@ class Uploader:
         now, renewed_at = int(time.time()), self.parts.done.oldest_renewal()
         # One written while the look went on may be in a folder it had already read.
         before = min(now - PARTS_MARGIN, int(self.parts.began) - PARTS_MARGIN, self.parts.loose)
-        if self.parts.errors:
-            before = min(before, self.kept["keptBefore"])  # there may be parts the look did not see
+        if self.parts.errors or self.unsure:
+            # There may be parts the look did not see, or whose tar is lost.
+            before = min(before, self.kept["keptBefore"])
         if self.bucket is None or (renewed_at is not None and now - renewed_at > LATE_SECONDS):
             before = 0
         if before < self.kept["keptBefore"] or not 0 <= now - self.kept["at"] < KEPT_SECONDS:
@@ -772,13 +784,13 @@ class Uploader:
 
     def keep_before(self, before, at):
         """Tell merod. An earlier time than it was told must reach it, also when nothing can be written."""
-        earlier = before < self.kept["keptBefore"]
-        self.kept = {"keptBefore": before, "at": at}
+        told, self.kept = self.kept, {"keptBefore": before, "at": at}
         try:
             self.save()
         except Failed:
-            self.kept = {"keptBefore": 0, "at": 0}  # so the next look says it again
-            if earlier:
+            self.kept = told
+            if before < told["keptBefore"]:
+                self.kept = {"keptBefore": 0, "at": 0}
                 with contextlib.suppress(OSError):
                     os.unlink(self.state_file)
             raise
@@ -799,14 +811,18 @@ class Uploader:
                 if self.unkept:
                     self.error = self.error or "renewal-failed"
                 if not looked_at:
-                    self.unkept, self.renewing = set(), False
+                    self.unkept, self.renewing = set(), not self.unkept
                     break
                 if time.monotonic() - began > PASS_SECONDS:
                     break
         except Failed as failure:
             log(f"could not renew what the bucket keeps: {failure}")
-            self.renewing = False
+            self.renewing, self.unsure = False, True
             self.error = self.error or (str(failure) if failure.args == ("state-unwritable",) else "renewal-failed")
+        except Exception as failure:  # noqa: BLE001 - the text may hold a file's name
+            log(f"unexpected {type(failure).__name__} in a renewal")
+            self.renewing, self.unsure = False, True
+            self.error = self.error or "internal"
 
     def next_batch(self):
         """What to upload next, and from which queue: parts only while no state backup can go."""
@@ -814,6 +830,7 @@ class Uploader:
             if queue is self.parts:
                 self.renew()
                 if not self.parts_seen and time.monotonic() >= queue.due:
+                    queue.done.merge()
                     self.parts_seen = True  # or a new part now and then would never let a pass end
                     self.look(queue)
                 elif queue.errors:
@@ -862,7 +879,8 @@ class Uploader:
     def run_pass(self):
         """Upload everything due, then tell mdma how it stands, also when nothing was."""
         self.error, self.told, self.renewing, self.parts_seen = None, False, True, False
-        self.state.skipped, self.parts.skipped = set(), set()
+        self.state.skipped, self.parts.skipped, self.unsure = set(), set(), False
+        retried = set()
         try:
             self.look(self.state)
             if self.inflight:
@@ -894,7 +912,9 @@ class Uploader:
                     if os.path.lexists(os.path.join(self.root, path)):
                         self.error = "file-changed"
                 if queue is self.parts:
-                    self.state.skipped = set()  # one that was changing may be finished
+                    again = self.state.skipped - retried  # one that was changing may be finished
+                    self.state.skipped -= again
+                    retried |= again
                     self.look(self.state)  # merod may have written some meanwhile
         except Failed as failure:
             self.error = str(failure)
@@ -902,6 +922,7 @@ class Uploader:
         except Exception as failure:  # noqa: BLE001 - the text may hold a file's name
             self.error = "internal"
             log(f"unexpected {type(failure).__name__}")
+            self.renew()
         # A report during the pass carries the last pass's error too; only this one can take it back.
         if self.error or self.last_error or not self.told:
             try:
