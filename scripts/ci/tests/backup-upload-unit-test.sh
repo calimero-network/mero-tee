@@ -87,8 +87,8 @@ spec = importlib.util.spec_from_file_location("uploader", os.path.dirname(__file
 uploader = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(uploader)
 parts = uploader.PartList(os.path.dirname(state) + "/parts.db", "https://mdma.example.test", None)
-parts.update({"app/segments/a": [1, 2, 3]})
-assert parts.get("app/segments/a") == [1, 2, 3], "cannot keep the list of uploaded parts"
+parts.add("parts/x.tar", {"app/segments/a": [1, 2]}, 3)
+assert parts.get("app/segments/a") == [1, 2, 1], "cannot keep the list of uploaded parts"
 # Reads the key, signs, resolves a name and checks a public certificate: a server that
 # is no mdma refuses the request, which "mdma-unreachable" would not show.
 mdma = uploader.Mdma(os.environ["BACKUP_UPLOAD_URL"], os.environ["NODE_KEY_FILE"])

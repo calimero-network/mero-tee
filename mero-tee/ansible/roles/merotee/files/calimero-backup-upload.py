@@ -25,6 +25,13 @@ The bytes of apps' files, `{app}/segments/{name}`, are parts: one file for each
 16 MiB, and at least one for every file of an app. There may be far more of them
 than of state backups, so they go after those, in tars of their own, and are
 listed in PARTS_FILE beside STATE_FILE, which has no limit and merod never reads.
+They never change, so they are sent once: each day mdma is asked to keep the tars
+still wanted for 45 days more. A tar of which less than half is wanted is let go,
+and what is left of it goes into a new one.
+
+merod may delete a part written before `parts.keptBefore` of STATE_FILE, while
+`parts.at` is at most 7 days old: every such part is in the bucket, in a tar
+renewed within 7 days before `at`.
 
 Environment: BACKUP_DIR, BACKUP_UPLOAD_URL, STATE_FILE, NODE_KEY_FILE.
 """
@@ -74,6 +81,11 @@ SEGMENTS = "segments"  # merod's name for the folder of an app's parts
 PARTS_FILE = "parts.db"
 PARTS_REST = 20  # times as long as reading the parts' folders took, until about when they are read again
 ROWS = 10_000  # of the parts' list, read at once
+RENEW_SECONDS = 86400
+RENEW_OBJECTS = 16  # in one request: what mdma takes
+RENEW_REQUESTS = 10  # in a row, before other work goes on
+PARTS_MARGIN = 3600  # far longer than merod takes from a part's last byte to its final name
+KEPT_SECONDS = 600  # how often merod is told a later `keptBefore`
 MAX_ANSWER_BYTES = 65536
 BUCKET_HOST = "storage.googleapis.com"
 # 64 fixed bytes first, as in TLS 1.3, so no TLS handshake can pass as a request.
@@ -289,8 +301,8 @@ class Mdma:
         except (ValueError, RecursionError) as error:
             raise Failed("mdma-refused") from error
 
-    def upload_link(self, sha256, md5, size):
-        answer = self._post("upload", "uploads", {"sha256": sha256, "md5": md5, "size": size})
+    def upload_link(self, sha256, md5, size, parts):
+        answer = self._post("upload", "uploads", {"sha256": sha256, "md5": md5, "size": size, "parts": parts})
         try:
             name, url = answer["object"], answer["url"]
             parts = urlsplit(url)
@@ -300,13 +312,21 @@ class Mdma:
             raise Failed("bad-url")
         return name, url
 
-    def report(self, pending_since, error, disk_free_percent, uploaded=None):
+    def renew(self, objects):
+        """Have the bucket keep `objects` for 45 days from now. Those it does not hold any more."""
+        answer = self._post("renew", "renew", {"objects": objects})
+        if not isinstance(answer, dict) or not isinstance(answer.get("gone"), list):
+            raise Failed("mdma-refused")
+        return answer["gone"]
+
+    def report(self, pending_since, error, disk_free_percent, uploaded=None, parts_renewed_at=None):
         """Whether `uploaded` is confirmed, and the bucket mdma uses."""
         said = {
             "pendingSince": pending_since,
             "error": error,
             "diskFreePercent": disk_free_percent,
             "uploaded": uploaded,
+            "partsRenewedAt": parts_renewed_at,
         }
         answer = self._post("report", "report", said)
         if not isinstance(answer, dict) or not isinstance(answer.get("bucket"), str):
@@ -315,7 +335,9 @@ class Mdma:
 
 
 class PartList:
-    """The uploaded parts, {path: [size, mtime_ns, uploaded_at]}, on disk. Safe to lose: they are uploaded once more."""
+    """The uploaded parts, {path: [size, mtime_ns, tar]}, and their tars, on disk.
+
+    Safe to lose: they are uploaded once more. `tar` is None for a part that is to go into a new one."""
 
     def __init__(self, file, url, bucket):
         self.file, self.url, self.db = file, url, None
@@ -346,19 +368,22 @@ class PartList:
             raise Failed("state-unwritable") from error
 
     def _check(self):
-        self.db.execute("CREATE TABLE IF NOT EXISTS place (url TEXT, bucket TEXT)")
-        self.db.execute(
-            "CREATE TABLE IF NOT EXISTS done"
-            " (path TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER, uploaded_at INTEGER) WITHOUT ROWID"
-        )
+        for table in (
+            "TABLE IF NOT EXISTS place (url TEXT, bucket TEXT)",
+            "TABLE IF NOT EXISTS tar (id INTEGER PRIMARY KEY, object TEXT, bytes INTEGER, renewed_at INTEGER)",
+            "TABLE IF NOT EXISTS done (path TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER, tar INTEGER) WITHOUT ROWID",
+            "INDEX IF NOT EXISTS done_by_tar ON done (tar)",
+            "INDEX IF NOT EXISTS tar_by_renewal ON tar (renewed_at)",
+        ):
+            self.db.execute(f"CREATE {table}")
         url, bucket = self.db.execute("SELECT url, bucket FROM place").fetchone() or (None, None)
         if url != self.url or self.bucket not in (None, bucket):
-            self.db.execute("DELETE FROM done")
-            self.db.execute("DELETE FROM place")
+            for table in ("done", "tar", "place"):
+                self.db.execute(f"DELETE FROM {table}")
             self.db.execute("INSERT INTO place VALUES (?, ?)", (self.url, self.bucket))
 
     def get(self, path):
-        query = "SELECT size, mtime_ns, uploaded_at FROM done WHERE path = ?"
+        query = "SELECT size, mtime_ns, tar FROM done WHERE path = ?"
         row = self._run(lambda db: db.execute(query, (path,)).fetchone())
         return row and list(row)
 
@@ -371,9 +396,52 @@ class PartList:
     def check_writable(self):
         self._run(lambda db: db.execute("UPDATE place SET url = url"))
 
-    def update(self, entries):
-        rows = [(path, *entry) for path, entry in entries.items()]
-        self._run(lambda db: db.executemany("INSERT OR REPLACE INTO done VALUES (?, ?, ?, ?)", rows))
+    def add(self, name, files, at):
+        """The object `name`, uploaded `at`, holds `files`. Of the same twice, after a crash, `due` lets one go."""
+
+        def work(db):
+            row = (name, sum(size for size, _ in files.values()), at)
+            tar = db.execute("INSERT INTO tar (object, bytes, renewed_at) VALUES (?, ?, ?)", row).lastrowid
+            rows = [(path, *seen, tar) for path, seen in files.items()]
+            db.executemany("INSERT OR REPLACE INTO done VALUES (?, ?, ?, ?)", rows)
+
+        self._run(work)
+
+    def due(self, now):
+        """{object: id} of the tars to renew next. Those too little of is wanted are let go."""
+
+        def work(db):
+            found = {}
+            tars = db.execute(
+                "SELECT id, object, bytes FROM tar WHERE renewed_at NOT BETWEEN ? AND ? ORDER BY renewed_at LIMIT ?",
+                (now - RENEW_SECONDS + 1, now, RENEW_OBJECTS),
+            ).fetchall()
+            for tar, name, size in tars:
+                count, wanted = db.execute("SELECT count(*), sum(size) FROM done WHERE tar = ?", (tar,)).fetchone()
+                if count and 2 * wanted >= size:
+                    found[name] = tar
+                else:
+                    db.execute("UPDATE done SET tar = NULL WHERE tar = ?", (tar,))
+                    db.execute("DELETE FROM tar WHERE id = ?", (tar,))
+            return found, len(tars)
+
+        return self._run(work)
+
+    def renewed(self, tars, gone, at):
+        """Those of `tars` are kept from `at` on, but for the `gone`, whose parts are not uploaded any more."""
+
+        def work(db):
+            for name, tar in tars.items():
+                if name in gone:
+                    db.execute("DELETE FROM done WHERE tar = ?", (tar,))
+                    db.execute("DELETE FROM tar WHERE id = ?", (tar,))
+                else:
+                    db.execute("UPDATE tar SET renewed_at = ? WHERE id = ?", (at, tar))
+
+        self._run(work)
+
+    def oldest_renewal(self):
+        return self._run(lambda db: db.execute("SELECT min(renewed_at) FROM tar").fetchone()[0])
 
     def drop(self, gone):
         """Take those off the list whose path is `gone`."""
@@ -398,11 +466,14 @@ class Queue:
         self.errors = set()  # what the last look found wrong
         self.looked = False  # since anything of it was uploaded
         self.due = -math.inf  # when to look again
+        self.loose = math.inf  # when the oldest file was written that is not uploaded
 
     def since(self, entry, seen, now):
         """Since when a file waits: not uploaded as it is now, or not for a week. None when it does not."""
         if entry is None or entry[:2] != seen:
             return seen[1] // 10**9
+        if self.parts:
+            return int(now) if entry[2] is None else None  # it is in the bucket until its new tar is
         return None if 0 <= now - entry[2] < REFRESH_SECONDS else entry[2] + REFRESH_SECONDS
 
     def oldest(self, leaving):
@@ -434,8 +505,11 @@ class Queue:
             room -= new
         return batch
 
-    def uploaded(self, files, at, now):
-        self.done.update({path: [*seen, at] for path, seen in files.items()})
+    def uploaded(self, name, files, at, now):
+        if self.parts:
+            self.done.add(name, files, at)
+        else:
+            self.done.update({path: [*seen, at] for path, seen in files.items()})
         self.waiting = [w for w in self.waiting if self.since(self.done.get(w[1]), w[2][w[1]], now) is not None]
 
     def unconfirmed(self, path, seen):
@@ -467,7 +541,7 @@ class Queue:
             self.expected = set(itertools.islice(self.expected, MAX_EXPECTED))
         today = int(now // 86400)
         self.refused = {path: refusal for path, refusal in self.refused.items() if refusal[1] == today}
-        self.waiting, self.more, self.held = [], math.inf, math.inf
+        self.waiting, self.more, self.held, self.loose = [], math.inf, math.inf, math.inf
         full = self.full()
         for path, seen, other in scan(self.root, now, errors, self.parts):
             count += 1
@@ -479,6 +553,7 @@ class Queue:
             since = self.since(entry, seen, now)
             if since is None:
                 continue
+            self.loose = min(self.loose, seen[1] // 10**9)
             files = {path: seen}
             if path.endswith(SNAPSHOT):
                 # Only together: without its manifest a restore cannot check it.
@@ -534,16 +609,20 @@ class Uploader:
             if (state["format"], state["url"]) != (STATE_FORMAT, mdma.url):
                 raise ValueError("another format or mdma")
             done, self.inflight, self.bucket = state["done"], state["inflight"], state["bucket"]
+            self.kept = {"keptBefore": state["parts"]["keptBefore"], "at": state["parts"]["at"]}
         except (OSError, ValueError, KeyError, TypeError):
             # Safe to lose: every file still there is uploaded once more.
             log("no upload state for this mdma; starting from none")
             done, self.inflight, self.bucket = {}, None, None
+            self.kept = {"keptBefore": 0, "at": 0}
             # Now, not with the first save: merod must not go by it meanwhile.
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(state_file)
         self.state = Queue(root, done)
         parts_file = os.path.join(os.path.dirname(state_file), PARTS_FILE)
         self.parts = Queue(root, PartList(parts_file, mdma.url, self.bucket), parts=True)
+        self.renewed_at = None  # the oldest renewal of a tar of parts, as last read
+        self.renewing = True  # False for the rest of a pass in which it failed
         self.lost_at = None
         self.error = self.last_error = None
         self.told, self.told_at = False, time.monotonic()
@@ -554,6 +633,7 @@ class Uploader:
             "format": STATE_FORMAT,
             "url": self.mdma.url,
             "bucket": self.bucket,
+            "parts": self.kept,
             "done": self.state.done,
             "inflight": self.inflight,
         }
@@ -586,20 +666,21 @@ class Uploader:
 
     def tell(self, error, uploaded=None, leaving=None):
         """Report how it stands. Whether mdma confirms `uploaded`, whose files `leaving` do not count as waiting."""
-        confirmed, bucket = self.mdma.report(
-            self.pending_since(time.time(), leaving or {}), error, self.disk_free_percent(), uploaded
-        )
+        with contextlib.suppress(Failed):  # said as an error by what needs the list
+            self.renewed_at = self.parts.done.oldest_renewal()
+        waits = self.pending_since(time.time(), leaving or {})
+        confirmed, bucket = self.mdma.report(waits, error, self.disk_free_percent(), uploaded, self.renewed_at)
         self.told, self.told_at = True, time.monotonic()
         if bucket != self.bucket:
-            before = self.bucket, self.state.done
+            before = self.bucket, self.state.done, self.kept
             if self.state.done:
                 self.state.more, self.state.looked = int(time.time()), False
                 log("mdma uses another bucket; uploading everything to it")
-            self.bucket, self.state.done = bucket, {}
+            self.bucket, self.state.done, self.kept = bucket, {}, {"keptBefore": 0, "at": 0}
             try:
                 self.save()  # merod must not go by what another bucket holds
             except Failed:
-                self.bucket, self.state.done = before
+                self.bucket, self.state.done, self.kept = before
                 raise
             self.parts.done.uploads_to(bucket)
         return confirmed
@@ -634,7 +715,8 @@ class Uploader:
         self.inflight = None  # also when the list of parts fails next, or no state backup would go any more
         if confirmed:
             now = time.time()
-            queue.uploaded(files, min(sent["at"], int(now)), now)  # the clock may have been set back since
+            at = min(sent["at"], int(now))  # the clock may have been set back since
+            queue.uploaded(sent["object"], files, at, now)
         # merod may remove a file once an earlier upload of it was confirmed.
         if any(queue.gone(path) and queue.unconfirmed(path, seen) for path, seen in files.items()):
             self.lost()
@@ -648,7 +730,9 @@ class Uploader:
 
     def look(self, queue):
         lost, left = queue.look(self.inflight["files"] if self.inflight else {})
-        if left and queue is self.state:
+        if queue is self.parts:
+            self.tell_merod()
+        elif left:
             self.save()  # a restart, and merod, see the same
         if queue.errors:
             log(f"in the backup directory: {', '.join(sorted(queue.errors))}")
@@ -657,6 +741,33 @@ class Uploader:
             self.lost()
         elif self.lost_at is not None and time.monotonic() - self.lost_at < LOST_SECONDS:
             self.error = "file-lost"
+
+    def tell_merod(self):
+        """Up to which time every part is in the bucket and stays there, after a look at them."""
+        now, renewed_at = int(time.time()), self.parts.done.oldest_renewal()
+        before = min(now - PARTS_MARGIN, self.parts.loose)
+        if self.parts.errors:
+            before = min(before, self.kept["keptBefore"])  # there may be parts the look did not see
+        if self.bucket is None or (renewed_at is not None and now - renewed_at > REFRESH_SECONDS):
+            before = 0
+        if before < self.kept["keptBefore"] or not 0 <= now - self.kept["at"] < KEPT_SECONDS:
+            self.kept = {"keptBefore": before, "at": now}
+            self.save()
+
+    def renew(self):
+        """Have the tars of parts kept that were not renewed for a day. A failure is an error and stops nothing else."""
+        try:
+            for _ in range(RENEW_REQUESTS if self.renewing else 0):
+                at = int(time.time())
+                tars, looked_at = self.parts.done.due(at)
+                if tars:
+                    self.parts.done.renewed(tars, self.mdma.renew(list(tars)), at)
+                if not looked_at:
+                    break
+        except Failed as failure:
+            log(f"could not renew what the bucket keeps: {failure}")
+            self.renewing = False
+            self.error = str(failure) if failure.args == ("state-unwritable",) else "renewal-failed"
 
     def next_batch(self):
         """What to upload next, and from which queue: parts only while no state backup can go."""
@@ -681,7 +792,7 @@ class Uploader:
             md5.update(chunk)
             size += len(chunk)
         checksum = base64.b64encode(md5.digest()).decode()
-        name, url = self.mdma.upload_link(sha256.hexdigest(), checksum, size)
+        name, url = self.mdma.upload_link(sha256.hexdigest(), checksum, size, is_part(next(iter(batch))))
         # Kept before the first byte is sent: after a crash, or an answer that never
         # came, mdma is asked about this object before anything is sent again.
         self.inflight = {"object": name, "md5": checksum, "size": size, "files": batch, "at": int(now)}
@@ -709,12 +820,13 @@ class Uploader:
 
     def run_pass(self):
         """Upload everything due, then tell mdma how it stands, also when nothing was."""
-        self.error, self.told = None, False
+        self.error, self.told, self.renewing = None, False, True
         self.state.skipped, self.parts.skipped = set(), set()
         try:
             self.look(self.state)
             if self.inflight:
                 self.settle()
+            self.renew()
             while True:
                 queue, batch = self.next_batch()
                 if not batch:
@@ -743,6 +855,7 @@ class Uploader:
                         self.error = "file-changed"
                 if queue is self.parts:
                     self.look(self.state)  # merod may have written some meanwhile
+                    self.renew()
         except Failed as failure:
             self.error = str(failure)
         except Exception as failure:  # noqa: BLE001 - the text may hold a file's name

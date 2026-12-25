@@ -272,7 +272,7 @@ files to a bucket. The node holds no cloud credential:
 3. A file counts as uploaded only once the bucket's answer matches and mdma has
    read the object back. Until then it is retried, also across restarts; merod
    never waits for it.
-4. Every file still in the directory is uploaded again after 7 days, so the
+4. Every state backup still in the directory is uploaded again after 7 days, so the
    bucket's 45-day expiry never takes the only copy of one merod wrote once. A
    node given another mdma or bucket uploads everything to it from the start.
 5. What is uploaded is kept in `/mnt/data/backup-upload/state.json`. Its path is
@@ -284,6 +284,24 @@ files to a bucket. The node holds no cloud credential:
    while no other backup waits: after each such tar it looks for new ones. They
    are **not** listed in `state.json` but in `parts.db` beside it, which has no
    limit and which merod does not read.
+7. These parts never change, so each is sent once. Every day the node asks mdma
+   to have the bucket keep the tars it still wants for 45 days from then; mdma
+   sets the time, and nobody can shorten it with mdma's account. A tar of which
+   less than half is still wanted is not renewed any more, and what is left of
+   it goes into a new one. A tar the bucket lost is uploaded again.
+
+**What merod may delete.** A file outside `segments/`: only when `done` in
+`state.json` lists it with its size and time, at most 7 days old. A part: only
+when it was last written before `parts.keptBefore` (Unix seconds), and
+`parts.at`, the time that was found out, is at most 7 days old:
+
+```json
+"parts": {"keptBefore": 1766401200, "at": 1766404830}
+```
+
+Every part written before that time was in the bucket at `at`, in a tar renewed
+within the 7 days before. 0 means none may be deleted. The time goes **back**
+when an older part waits again, so merod must read it before each clean-up.
 
 | Metadata key | Value | When absent |
 | --- | --- | --- |

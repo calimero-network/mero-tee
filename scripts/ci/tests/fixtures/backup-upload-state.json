@@ -2,6 +2,7 @@
   "format": 1,
   "url": "https://mdma.example.test",
   "bucket": "mdma-node-backups-staging",
+  "parts": {"keptBefore": 1766401200, "at": 1766404830},
   "done": {
     "3f1c9a5e7b2d4c60/00000000000000004211.7.snap": [65536, 1766404805123456789, 1766404860],
     "3f1c9a5e7b2d4c60/00000000000000004211.7.snap.manifest": [412, 1766404805187654321, 1766404860],
