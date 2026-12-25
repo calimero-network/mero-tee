@@ -369,14 +369,35 @@ class WhatLeaves(Case):
         self.assertEqual(self.run_pass(), "file-changed")
         self.assertEqual(self.cloud.puts, 0)
 
-    def test_a_manifest_uploaded_before_goes_again_with_its_snapshot(self):
+    def test_a_manifest_waits_for_its_snapshot_and_both_go_as_one(self):
+        self.put("app/1.snap.manifest", b"first", age=600)
+        up = self.uploader()
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.cloud.puts, 0)
+        self.assertIsNone(self.cloud.reports[-1]["pendingSince"])  # no backup yet
+        self.put("app/1.snap.manifest", b"again")
+        self.put("app/1.snap", age=0)  # may still be written
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.cloud.puts, 0)
+        self.put("app/1.snap")
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.cloud.puts, 1)
+        self.assertEqual(self.cloud.members(), [("app/1.snap", b"sealed"), ("app/1.snap.manifest", b"again")])
+        self.put("app/1.snap.manifest", b"changed")
+        self.assertIsNone(self.run_pass(up))
+        self.assertIn(("app/1.snap.manifest", b"changed"), self.cloud.members())
+
+    def test_a_manifest_left_behind_stays_uploaded(self):
+        self.put("app/1.snap")
         self.put("app/1.snap.manifest")
         up = self.uploader()
         self.run_pass(up)
-        self.put("app/1.snap")
-        self.run_pass(up)
-        with tarfile.open(fileobj=io.BytesIO(list(self.cloud.objects.values())[1])) as tar:
-            self.assertEqual(sorted(tar.getnames()), ["app/1.snap", "app/1.snap.manifest"])
+        (self.root / "app/1.snap").unlink()
+        week = time.time() + m.REFRESH_SECONDS
+        with mock.patch.object(m.time, "time", lambda: week), mock.patch.object(m.time, "time_ns", lambda: int(week * 10**9)):
+            self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.cloud.puts, 2)
+        self.assertEqual(list(up.state.done), ["app/1.snap.manifest"])
 
     def test_a_file_that_ends_early_is_refused(self):
         file = self.put("a", b"12345")
@@ -719,10 +740,11 @@ class WhatMdmaIsTold(Case):
     def test_a_file_merod_cannot_be_told_of_is_an_error_and_is_not_uploaded(self):
         longest = f"{'a' * 22}/{'9' * 155}.snap.manifest"  # by merod's own limits
         self.put(longest)
+        self.put(longest.removesuffix(".manifest"))
         self.put("d" * 100 + "/" + "x" * (m.MAX_PATH - 103))
         up = self.uploader()
         self.assertIsNone(self.run_pass(up))
-        self.assertEqual(len(up.state.done), 2)
+        self.assertEqual(len(up.state.done), 3)
         for path in ("d" * 100 + "/" + "x" * (m.MAX_PATH - 102), "\x01" * 40, "e" * 238 + "/file"):
             file = self.put(path)
             self.assertEqual(self.run_pass(up), "file-unreadable")
@@ -741,7 +763,7 @@ class WhatMdmaIsTold(Case):
         self.assertEqual(self.run_pass(up), "file-unreadable")
         old.unlink()
         self.assertIsNone(self.run_pass(up))
-        self.assertEqual(len(self.paths()), 2)
+        self.assertEqual(len(self.paths()), 3)
 
     @unittest.skipUnless(sys.platform == "linux", "only Linux allows these names")
     def test_a_name_that_is_no_utf8_is_an_error_and_never_listed(self):

@@ -264,8 +264,8 @@ With **`backup-upload-url`** set too, `calimero-backup-upload.service`
 files to a bucket. The node holds no cloud credential:
 
 1. Once a minute it packs every finished file not uploaded yet into one tar (a
-   new object starts at 256 MiB, and a `.snap` goes only together with its
-   `.manifest`) and asks mdma for a link, signing the request
+   new object starts at 256 MiB, and a `.snap` and its `.manifest` go only
+   together) and asks mdma for a link, signing the request
    with the node's TLS key, which mdma has checked against the node's quote.
 2. The link creates one new object, of exactly that size and MD5. It cannot
    read, replace or delete anything.

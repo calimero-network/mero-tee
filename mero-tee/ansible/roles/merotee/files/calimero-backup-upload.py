@@ -594,6 +594,8 @@ class Queue:
             if path.endswith(SNAPSHOT):
                 # Only together: without its manifest a restore cannot check it.
                 files[path + MANIFEST] = other
+            elif path.endswith(SNAPSHOT + MANIFEST) and other is None and self.unconfirmed(path, seen):
+                continue  # no backup, and not final, before its snapshot is there
             elif other and self.since(self.done.get(path.removesuffix(MANIFEST)), other, now) is not None:
                 continue  # goes with its snapshot
             large = None not in files.values() and sum(half[0] for half in files.values()) > MAX_BYTES
