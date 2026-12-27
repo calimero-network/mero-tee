@@ -11,15 +11,16 @@ if ! [[ "${max_age_hours}" =~ ^[0-9]+$ ]]; then
   exit 1
 fi
 
-# Each profile's node VM (tdx-<profile>-<run>-<attempt>) and admin-API rule
+# Each profile's node VMs (tdx-<profile>-<run>-<attempt>, and
+# tdx-backup-disk-<profile>-... with a backup disk) and admin-API rule
 # (tee-attest-<profile>-...), plus the log-auth receiver VM and its rule, which
 # share one name (tee-attest-rcv-<profile>-..., node_log_auth_probe.sh).
 # The stale patterns also take the KMS release's receivers
 # (kms-attest-rcv-..., release-kms.yaml): that
 # workflow deletes its own in an always() step and has no sweep, so this one
 # catches what a lost runner left, once it is past the max age.
-run_prefix_regex="^(tdx|tee-attest-rcv)-(debug|debug-read-only|locked-read-only)-${GITHUB_RUN_ID}-[0-9]+$"
-stale_prefix_regex="^(tdx|tee-attest-rcv|kms-attest-rcv)-(debug|debug-read-only|locked-read-only)-[0-9]+-[0-9]+$"
+run_prefix_regex="^(tdx|tdx-backup-disk|tee-attest-rcv)-(debug|debug-read-only|locked-read-only)-${GITHUB_RUN_ID}-[0-9]+$"
+stale_prefix_regex="^(tdx|tdx-backup-disk|tee-attest-rcv|kms-attest-rcv)-(debug|debug-read-only|locked-read-only)-[0-9]+-[0-9]+$"
 run_firewall_regex="^tee-attest-(rcv-)?(debug|debug-read-only|locked-read-only)-${GITHUB_RUN_ID}-[0-9]+$"
 stale_firewall_regex="^(tee-attest-(rcv-)?|kms-attest-rcv-)(debug|debug-read-only|locked-read-only)-[0-9]+-[0-9]+$"
 cutoff_epoch="$(date -u -d "-${max_age_hours} hours" +%s)"

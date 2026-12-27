@@ -101,11 +101,11 @@ expect_fail() {
   report refused "${got}" "${name}"
 }
 
-# Newest first, deduplicated, capped at four, and older releases are not read once full.
+# Newest first, deduplicated, capped at eight, and older releases are not read once full.
 reset
-asset_pairs mero-tee-v2.3.4 2; asset_pairs mero-tee-v2.3.3 2 3; asset_pairs mero-tee-v2.3.2 4; asset_pairs mero-tee-v2.3.1 5
+asset_pairs mero-tee-v2.3.4 2 3 4; asset_pairs mero-tee-v2.3.3 2 5 6; asset_pairs mero-tee-v2.3.2 7 8; asset_pairs mero-tee-v2.3.1 9
 releases mero-tee-v2.3.4 mero-tee-v2.3.3 mero-tee-v2.3.2 mero-tee-v2.3.1
-expect_pairs "fresh first, then newest releases, duplicates dropped, at most four" 1 1 2 3 4
+expect_pairs "fresh first, then newest releases, duplicates dropped, at most eight" 1 1 2 3 4 5 6 7 8
 report absent "$(grep -c "mero-tee-v2.3.1" "${FAKE}/downloads.log" | sed 's/^0$/absent/')" "a release past the cap is not downloaded"
 
 # A fresh pair that an earlier release already lists is not counted twice.
@@ -116,9 +116,9 @@ expect_pairs "a fresh pair seen before counts once" 1 1 2 3 4
 
 # One release holding more than the room left is truncated, newest pairs first.
 reset
-asset_pairs mero-tee-v2.3.1 2 3 4 5
+asset_pairs mero-tee-v2.3.1 2 3 4 5 6 7 8 9
 releases mero-tee-v2.3.1
-expect_pairs "a release with more pairs than room is cut at four" 1 1 2 3 4
+expect_pairs "a release with more pairs than room is cut at eight" 1 1 2 3 4 5 6 7 8
 
 # No fresh pair: the carried ones alone.
 reset

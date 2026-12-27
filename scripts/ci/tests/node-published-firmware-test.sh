@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The node release lists, per profile, this release's firmware pair and the
-# pairs carried from earlier signed releases, with the legacy MRTD and RTMR0
+# The node release lists, per profile, this release's firmware pairs (without
+# and with a backup disk) and the pairs carried from earlier signed releases, with the legacy MRTD and RTMR0
 # lists derived from them. Runs the real assemble-published-mrtd-payload.sh on
 # fixtures, with fake `gh`, `cosign` and `syft`; earlier releases have only the
 # legacy single MRTD and RTMR0.
@@ -57,7 +57,8 @@ earlier() {
 }
 earlier 9.9.8 1 2
 
-# fixtures <dir> <mrtd n> <rtmr0 n>: the probe artifacts of release 9.9.9.
+# fixtures <dir> <mrtd n> <rtmr0 n>: the probe artifacts of release 9.9.9; RTMR0
+# of the VM with a backup disk is n + 100.
 fixtures() {
   local dir="$1" mrtd="$2" rtmr0="$3" n=0
   mkdir -p "${dir}/artifacts" "${dir}/mero-tee"
@@ -69,6 +70,8 @@ fixtures() {
     jq -n --arg m "$(hex "${mrtd}")" --arg r "$(hex "${rtmr0}")" --arg x "$(hex $((20 + n)))" \
       '{schema_version: 1, policy: {allowed_mrtd: [$m], allowed_rtmr0: [$r], allowed_rtmr1: [$x], allowed_rtmr2: [$x], allowed_rtmr3: [$x], allowed_tcb_statuses: ["uptodate"]}}' \
       > "${dir}/artifacts/measurement-policy-candidates-${p}.json"
+    jq --arg r "$(hex $((rtmr0 + 100)))" '.policy.allowed_rtmr0 = [$r]' "${dir}/artifacts/measurement-policy-candidates-${p}.json" \
+      > "${dir}/artifacts/measurement-policy-candidates-backup-disk-${p}.json"
     jq -n '{claim: {merodVersion: "1.0.0", merodSha256: ("ab" * 32)}}' > "${dir}/artifacts/release-attestation-${p}.json"
   done
 }
@@ -88,14 +91,14 @@ assemble() {
 assemble "a new firmware beside the previous release's" accepted 3 4
 published="${TMP}/a_new_firmware_beside_the_previous_release's/artifacts/published-mrtds.json"
 for p in "${PROFILES[@]}"; do
-  report "$(hex 3)/$(hex 4) $(hex 1)/$(hex 2)" \
-    "$(jq -r --arg p "${p}" '.profiles[$p].allowed_firmware | map(.mrtd + "/" + .rtmr0) | join(" ")' "${published}")" "${p}: fresh pair, then the carried one"
+  report "$(hex 3)/$(hex 4) $(hex 3)/$(hex 104) $(hex 1)/$(hex 2)" \
+    "$(jq -r --arg p "${p}" '.profiles[$p].allowed_firmware | map(.mrtd + "/" + .rtmr0) | join(" ")' "${published}")" "${p}: the pair without a backup disk, the one with, then the carried one"
   report "$(hex 3)/$(hex 1)" "$(jq -r --arg p "${p}" '.profiles[$p].allowed_mrtd | join("/")' "${published}")" "${p}: allowed_mrtd derived from the pairs"
-  report "$(hex 4)/$(hex 2)" "$(jq -r --arg p "${p}" '.profiles[$p].allowed_rtmr0 | join("/")' "${published}")" "${p}: allowed_rtmr0 derived from the pairs"
+  report "$(hex 4)/$(hex 104)/$(hex 2)" "$(jq -r --arg p "${p}" '.profiles[$p].allowed_rtmr0 | join("/")' "${published}")" "${p}: allowed_rtmr0 derived from the pairs"
 done
 
 assemble "the previous release's own firmware" accepted 1 2
-report 1 "$(jq '.profiles["debug"].allowed_firmware | length' "${TMP}/the_previous_release's_own_firmware/artifacts/published-mrtds.json")" "a carried pair equal to the fresh one is listed once"
+report 2 "$(jq '.profiles["debug"].allowed_firmware | length' "${TMP}/the_previous_release's_own_firmware/artifacts/published-mrtds.json")" "a carried pair equal to the fresh one is listed once"
 
 COSIGN_FAIL=1 assemble "an earlier release that does not verify" refused 3 4
 
@@ -103,10 +106,30 @@ assemble "a probe pair that is not hex" refused 3 4 "jq '.policy.allowed_rtmr0 =
 
 assemble "a probe with no RTMR0" refused 3 4 "jq 'del(.policy.allowed_rtmr0)' artifacts/measurement-policy-candidates-debug.json > c.json && mv c.json artifacts/measurement-policy-candidates-debug.json"
 
-earlier 9.9.7 5 6; earlier 9.9.6 7 8; earlier 9.9.5 9 10
-assemble "four earlier firmwares" accepted 3 4
-report "$(hex 3) $(hex 1) $(hex 5) $(hex 7)" \
-  "$(jq -r '.profiles.debug.allowed_firmware | map(.mrtd) | join(" ")' "${TMP}/four_earlier_firmwares/artifacts/published-mrtds.json")" "a node list ends with four: fresh and three carried"
+BACKUP=artifacts/measurement-policy-candidates-backup-disk-debug.json
+# warned <case>: where that release says not to switch on a backup disk.
+warned() {
+  local dir="${TMP}/$1" where=()
+  grep -q '^::warning::Do not switch on a backup disk .*(debug)' "${dir}/log" && where+=(log)
+  grep -q '^> .*Do not switch on a backup disk .*(debug)' "${dir}/summary.md" && where+=(summary)
+  grep -q '^> .*Do not switch on a backup disk .*(debug)' "${dir}/artifacts/release-notes.md" && where+=(notes)
+  echo "${where[*]:-nowhere}"
+}
+report nowhere "$(warned "a_new_firmware_beside_the_previous_release's")" "no warning when both VMs ran on one firmware"
+assemble "another MRTD with a backup disk" accepted 3 4 "jq '.policy.allowed_mrtd = [\"$(hex 9)\"]' ${BACKUP} > c.json && mv c.json ${BACKUP}"
+report "log summary notes" "$(warned another_MRTD_with_a_backup_disk)" "two firmware versions are warned about"
+assemble "no measurement with a backup disk" refused 3 4 "rm ${BACKUP}"
+assemble "a backup-disk VM with no RTMR0" refused 3 4 "jq '.policy.allowed_rtmr0 = [\"\"]' ${BACKUP} > c.json && mv c.json ${BACKUP}"
+for r in 1 2 3; do
+  assemble "another RTMR${r} with a backup disk" refused 3 4 "jq '.policy.allowed_rtmr${r} = [\"$(hex 9)\"]' ${BACKUP} > c.json && mv c.json ${BACKUP}"
+done
+assemble "the same pair with a backup disk" accepted 3 4 "cp artifacts/measurement-policy-candidates-debug.json ${BACKUP}"
+report 2 "$(jq '.profiles.debug.allowed_firmware | length' "${TMP}/the_same_pair_with_a_backup_disk/artifacts/published-mrtds.json")" "an equal pair with a backup disk is listed once"
+
+earlier 9.9.7 5 6; earlier 9.9.6 7 8; earlier 9.9.5 9 10; earlier 9.9.4 11 12; earlier 9.9.3 13 14; earlier 9.9.2 15 16
+assemble "seven earlier firmwares" accepted 3 4
+report "$(hex 3) $(hex 3) $(hex 1) $(hex 5) $(hex 7) $(hex 9) $(hex 11) $(hex 13)" \
+  "$(jq -r '.profiles.debug.allowed_firmware | map(.mrtd) | join(" ")' "${TMP}/seven_earlier_firmwares/artifacts/published-mrtds.json")" "a node list ends with eight: two fresh and six carried"
 
 # The post-release check of a booted node against the published policy. Releases
 # published before pairs have one MRTD and one RTMR0.

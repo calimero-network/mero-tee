@@ -184,10 +184,10 @@ jobs:
         shell: bash
         run: scripts/ci/tests/kms-get-version-info-test.sh
 
-      # Each release lists the firmware pairs (MRTD with RTMR0) of the last four
-      # firmware it saw, carried from earlier signed releases: the one rule for a
-      # valid pair list, the carry-forward (against fake gh and cosign) and the
-      # node release assembly that uses it.
+      # Each release lists the firmware pairs (MRTD with RTMR0) it saw last,
+      # carried from earlier signed releases: the one rule for a valid pair
+      # list, the carry-forward (against fake gh and cosign) and the node
+      # release assembly that uses it.
       - name: Check the firmware pair rules
         id: firmware_pairs_jq_test
         shell: bash
@@ -202,6 +202,11 @@ jobs:
         id: node_published_firmware_test
         shell: bash
         run: scripts/ci/tests/node-published-firmware-test.sh
+
+      - name: Check the release measures a node with a backup disk
+        id: measure_backup_disk_vm_test
+        shell: bash
+        run: scripts/ci/tests/measure-backup-disk-vm-test.sh
 
       # Secrets must be CREATED restricted, not created loose and tightened.
       # None of these units set `UMask=`, so systemd's default 0022 makes a

@@ -221,6 +221,15 @@ Workflow name **Release mero-tee**. Triggers: push to `master` touching
    - Compare the quote's RTMR1–3 with the computed ones; a difference fails the
      release. The computed registers (`computed-rtmrs-<profile>.json`) and the
      build evidence go out with the attestation artifacts.
+   - Measure the image again on a second VM with a **data and a backup disk**
+     (`measure-backup-disk-vm.sh`), because a node with a backup disk has another RTMR0.
+     It boots with `backup-dir`, so the image must also mount the disk.
+     Its quote passes the same checks, and its RTMR1–3 must be the same.
+     The release fails when this VM cannot be measured; it never publishes without this measurement.
+     When the two VMs ran on different Google firmware, each firmware is listed for one kind of node only.
+     The job summary and the release notes then say not to switch on a backup disk with this release.
+     Read the notes of `mero-tee-v<version>` for that warning (the umbrella release does not repeat it) before nodes with a backup disk run a release.
+     The first VM is deleted before the second is created.
    - Emit `mrtd-<profile>.json` (MRTD + RTMR0–3), a provenance record, and the
      attestation artifacts.
 
@@ -337,15 +346,19 @@ Where they are published:
 
 How a release gets its list:
 
-- The release's own probe measures the **fresh** pair, which comes first.
+- The release's own probe measures the **fresh** pairs, which come first.
+  A node release has two: the VM with a data disk, then the VM with a data and a backup disk.
+  The single `mrtd` and `rtmr0` of a profile stay those of the VM without a backup disk.
+  A KMS release has one.
 - `scripts/release/collect-firmware-pairs.sh` then walks the earlier releases of the same asset, newest first.
   It downloads each asset and verifies its cosign bundle against the same pinned identity merod uses (`release-node-image-gcp.yaml` or `release-kms.yaml` on `master`).
 - A release from before pairs contributes its `allowed_mrtd` and `allowed_rtmr0` (or the `kms_`/`node_` equivalents) as one pair.
   Each of those lists must hold exactly one value.
 - Pairs are added in order and duplicates dropped.
-  A node or KMS list holds **4 distinct pairs** at most: the fresh one and 3 earlier ones.
+  A node list holds **8 distinct pairs** at most: two per firmware, so four firmware versions.
+  A KMS list holds 4: the fresh one and 3 earlier ones.
   The walk stops once it has them, or after 20 releases.
-  A pair stays listed for as long as releases keep carrying it: it leaves only when four newer ones displace it, or when it is [retired](/operate/runbooks/#retire-a-firmware-pair).
+  A pair stays listed for as long as releases keep carrying it: it leaves only when newer ones fill the list, or when it is [retired](/operate/runbooks/#retire-a-firmware-pair).
 - Pre-releases are walked too and drafts are not: every release starts as a pre-release, and firmware that is live may be listed only by one.
   Add a pair from a bad candidate to `scripts/release/retired-firmware-pairs.json` to drop it.
 - Pairs in `scripts/release/retired-firmware-pairs.json` are never carried or baked, and a release whose probe measures one fails.
