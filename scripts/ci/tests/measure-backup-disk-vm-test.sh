@@ -88,7 +88,12 @@ for name in tdx-locked-read-only-123-1 tdx-backup-disk-debug-123-1 tdx-backup-di
 done
 report no "$(grep -Eq "$(sweep_regex run_prefix_regex)" <<< tdx-backup-disk-debug-124-1 && echo yes || echo no)" "another run's VM is not this run's"
 
-cleanup="$(sed -n '/- name: Cleanup ephemeral TDX VMs/,/- name: Delete branch build image/p' "${WORKFLOW}")"
+# Without this the second VMs need quota beside the first ones.
+measure_step="$(sed -n '/- name: Measure the image on a VM with a backup disk/,/- name: Build per-profile/p' "${WORKFLOW}")"
+# shellcheck disable=SC2016 # matched as written
+report "delete measure" "$(sed -n -e 's/.*gcloud compute instances \(delete\) "\${{ steps.params.outputs.instance_name }}".*/\1/p' \
+  -e 's/.*bash .*\(measure\)-backup-disk-vm.sh/\1/p' <<< "${measure_step}" | xargs)" "the first VM is deleted before the second is created"
+
 # The release job's own delete loop, run against the fake gcloud.
 cleanup="$(sed -n '/- name: Cleanup ephemeral TDX VMs/,/- name: Delete branch build image/p' "${WORKFLOW}")"
 report yes "$(grep -q 'if: .*always()' <<< "${cleanup}" && echo yes || echo no)" "the release job's clean-up always runs"

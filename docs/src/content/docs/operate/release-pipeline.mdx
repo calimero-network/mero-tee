@@ -228,7 +228,7 @@ Workflow name **Release mero-tee**. Triggers: push to `master` touching
      The release fails when this VM cannot be measured; it never publishes without this measurement.
      When the two VMs ran on different Google firmware, each firmware is listed for one kind of node only.
      The job summary and the release notes then say not to switch on a backup disk with this release.
-     Read the release notes for that warning before nodes with a backup disk run a release.
+     Read the notes of `mero-tee-v<version>` for that warning (the umbrella release does not repeat it) before nodes with a backup disk run a release.
      The first VM is deleted before the second is created.
    - Emit `mrtd-<profile>.json` (MRTD + RTMR0–3), a provenance record, and the
      attestation artifacts.
