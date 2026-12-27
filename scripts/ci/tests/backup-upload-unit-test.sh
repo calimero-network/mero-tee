@@ -176,8 +176,30 @@ DISK=2222-bbbb
 write_list
 list_after "a disk that can be read again" removed
 write_list
-rm "$WORK/init/backup-upload/disk"
+rm "$WORK/init/backup-disk"
 list_after "no note of the disk" removed
+# The folder belongs to the uploader's user, so nothing in it is followed or waited for.
+write_list
+mv "$state" "$WORK/init/elsewhere"
+ln -s "$WORK/init/elsewhere" "$state"
+list_after "a list that is a link" removed
+[[ ! -L "$state" && -s "$WORK/init/elsewhere" ]] || fail "the link stayed, or what it named went"
+ln -sf "$WORK/init/elsewhere" "$WORK/init/backup-upload/disk"
+cp "$WORK/init/elsewhere" "$WORK/init/before"
+list_after "a link beside the list" removed
+cmp -s "$WORK/init/elsewhere" "$WORK/init/before" || fail "a file was written through a link in the uploader's folder"
+mkdir -p "$state/folder"
+list_after "a list that is a folder" removed
+mkfifo "$state"
+list_after "a list that is a pipe" removed &
+for _ in $(seq 100); do kill -0 $! 2>/dev/null && sleep 0.1; done
+if kill -0 $! 2>/dev/null; then
+  : <>"$state" # lets go whoever waits for it
+  fail "the boot waits for a list that is a pipe"
+fi
+wait $! || exit 1
+{ printf '{"url": "https://manager.example.test"'; head -c 64M /dev/zero | tr '\0' ' '; printf '}'; } >"$state"
+list_after "a list larger than merod reads" removed
 run_block "https://manager.example.test" /unmountable && fail "went on without the backup disk"
 [[ -d "$WORK/init/uploader-root" ]] || fail "no root for the uploader"
 run_block "" /backup || fail "no URL must be fine"

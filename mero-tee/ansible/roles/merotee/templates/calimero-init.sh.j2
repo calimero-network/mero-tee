@@ -1291,9 +1291,11 @@ if [[ -n "$BACKUP_UPLOAD_URL" ]]; then
   chmod 0700 "$DATA_MOUNT/backup-upload"
   # merod removes an old backup once this list, of this URL and this disk, names it.
   BACKUP_UPLOAD_STATE="$DATA_MOUNT/backup-upload/state.json"
-  BACKUP_DISK_NOTE="$DATA_MOUNT/backup-upload/disk"
+  BACKUP_DISK_NOTE="$DATA_MOUNT/backup-disk"
+  # The uploader's user owns that folder: only a plain file there is read, and no more than merod reads.
+  [[ -f "$BACKUP_UPLOAD_STATE" && ! -L "$BACKUP_UPLOAD_STATE" ]] || rm -rf "$BACKUP_UPLOAD_STATE"
   BACKUP_DISK_UUID="$(blkid -o value -s UUID /dev/disk/by-id/google-backup 2>/dev/null || true)"
-  LISTED_URL="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["url"])' "$BACKUP_UPLOAD_STATE" 2>/dev/null || true)"
+  LISTED_URL="$(python3 -c 'import json, sys; print(json.loads(open(sys.argv[1], "rb").read(2**26))["url"])' "$BACKUP_UPLOAD_STATE" 2>/dev/null || true)"
   if [[ -z "$BACKUP_DISK_UUID" || "$LISTED_URL" != "$BACKUP_UPLOAD_URL" \
       || "$(cat "$BACKUP_DISK_NOTE" 2>/dev/null || true)" != "$BACKUP_DISK_UUID" ]]; then
     rm -f "$BACKUP_UPLOAD_STATE" || fatal "could not remove the list of uploads of another disk or URL"
