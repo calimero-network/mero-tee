@@ -75,8 +75,11 @@ jobs:
       # setuptools' legacy wheel-as-egg install writes outside its directory on
       # Windows; the image installs hash-pinned wheels with uv on Linux. Both are
       # held by vLLM and torch's setuptools<81: drop them once those move.
+      # CVE-2026-137940: Pillow's ImageMath divide crashes on a crafted image; no
+      # package in the image calls ImageMath. Drop it once Pillow 13.1.0 is out.
       - name: Audit the inference lock
         run: |
           python3 -m pip_audit -r mero-tee/inference/requirements.lock \
             --no-deps --disable-pip --progress-spinner off \
-            --ignore-vuln PYSEC-2026-3447 --ignore-vuln GHSA-xmj3-9gf7-h52w
+            --ignore-vuln PYSEC-2026-3447 --ignore-vuln GHSA-xmj3-9gf7-h52w \
+            --ignore-vuln CVE-2026-137940

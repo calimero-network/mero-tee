@@ -1,6 +1,8 @@
 # What the inference image runs (docs/design/private-inference.md). Lock with
 # scripts/inference/lock-requirements.sh; build.sh installs exactly the lock.
-vllm==0.32.0
+vllm==0.36.0
+# Older ones load any model a request names (`transformers serve`).
+transformers>=5.25.0
 # NVML bindings, for the GPU evidence helper.
 nvidia-ml-py
 # Model download (huggingface_hub, with its Xet transfer backend).
