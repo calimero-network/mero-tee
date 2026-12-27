@@ -31,6 +31,7 @@ STUB
 cat > "${TMP}/stubs/python3" <<'STUB'
 #!/usr/bin/env bash
 helper="$(basename "$1" .py)"; shift
+echo "${helper} $*" >> "${LOG}"
 [[ "${FAIL:-}" != "${helper}" ]] || exit 1
 arg() { local want="$1"; shift; while [[ $# -gt 0 ]]; do [[ "$1" == "${want}" ]] && { echo "$2"; return; }; shift; done; }
 case "${helper}" in
@@ -59,7 +60,18 @@ measure() {
 report "published bb" "$(measure none)" "a VM that passes every check leaves its measurements"
 create="$(grep '^compute instances create' "${TMP}/none/gcloud.log")"
 report "data backup" "$(grep -o 'device-name=[a-z]*' <<< "${create}" | cut -d= -f2 | xargs)" "the VM has a data and then a backup disk"
-report 1 "$(grep -c 'backup-dir=/backup' <<< "${create}")" "the image is told to mount the backup disk"
+while read -r flags; do
+  report yes "$(grep -Fq -- "${flags}" "${TMP}/none/gcloud.log" && echo yes || echo no)" "the VM and its quote get: ${flags}"
+done <<'FLAGS'
+backup-dir=/backup
+ephemeral-store=true
+--confidential-compute-type TDX
+size=200GB,type=pd-balanced,device-name=data,auto-delete=yes
+size=200GB,type=pd-balanced,device-name=backup,auto-delete=yes
+--policy-must-match
+--require-observed-allowed
+compare computed.json
+FLAGS
 
 for part in create address wait_for_http verify_tdx_quote_ita extract_tdx_policy_candidates compute_rtmr; do
   report refused "$(measure "${part}")" "no measurements when this fails: ${part}"
@@ -77,9 +89,12 @@ done
 report no "$(grep -Eq "$(sweep_regex run_prefix_regex)" <<< tdx-backup-disk-debug-124-1 && echo yes || echo no)" "another run's VM is not this run's"
 
 cleanup="$(sed -n '/- name: Cleanup ephemeral TDX VMs/,/- name: Delete branch build image/p' "${WORKFLOW}")"
-# shellcheck disable=SC2016 # matched as written
-report yes "$(grep -q 'if: .*always()' <<< "${cleanup}" && grep -Fq 'for name in "${instance_name}" "${backup_disk_instance_name}"' <<< "${cleanup}" && echo yes || echo no)" \
-  "the release job always deletes both VMs"
+# The release job's own delete loop, run against the fake gcloud.
+cleanup="$(sed -n '/- name: Cleanup ephemeral TDX VMs/,/- name: Delete branch build image/p' "${WORKFLOW}")"
+report yes "$(grep -q 'if: .*always()' <<< "${cleanup}" && echo yes || echo no)" "the release job's clean-up always runs"
+env PATH="${TMP}/stubs:${PATH}" LOG="${TMP}/cleanup.log" instance_name=first backup_disk_instance_name=second vm_project=p vm_zone=z \
+  bash -c "$(sed -n '/for name in /,/^ *wait$/p' <<< "${cleanup}")"
+report "first second" "$(sed -n 's/^compute instances delete \([a-z]*\) .*--delete-disks=all.*/\1/p' "${TMP}/cleanup.log" | sort | xargs)" "it deletes both VMs with their disks"
 
 if [[ "${failures}" -gt 0 ]]; then
   echo "${failures} check(s) failed"

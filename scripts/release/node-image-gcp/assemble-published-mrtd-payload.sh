@@ -145,6 +145,11 @@ for profile in debug debug-read-only locked-read-only; do
     echo "::error::${profile}: RTMR1-3 differ between the VMs with and without a backup disk"
     exit 1
   fi
+  if ! jq -e --slurpfile other "artifacts/measurement-policy-candidates-${profile}.json" '
+    def mrtd: .policy.allowed_mrtd[0] | ascii_downcase | sub("^0x"; "");
+    mrtd == ($other[0] | mrtd)' "${backup_disk_file}" >/dev/null; then
+    echo "::warning::${profile}: the VMs with and without a backup disk ran on different firmware; each firmware is listed for one of them only"
+  fi
 done
 merod="$(bash "${script_dir}/merod-from-release-attestations.sh" artifacts mero-tee/versions.json)"
 

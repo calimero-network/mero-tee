@@ -107,6 +107,9 @@ assemble "a probe pair that is not hex" refused 3 4 "jq '.policy.allowed_rtmr0 =
 assemble "a probe with no RTMR0" refused 3 4 "jq 'del(.policy.allowed_rtmr0)' artifacts/measurement-policy-candidates-debug.json > c.json && mv c.json artifacts/measurement-policy-candidates-debug.json"
 
 BACKUP=artifacts/measurement-policy-candidates-backup-disk-debug.json
+report 0 "$(grep -c 'different firmware' "${TMP}/a_new_firmware_beside_the_previous_release's/log")" "no warning when both VMs ran on one firmware"
+assemble "another MRTD with a backup disk" accepted 3 4 "jq '.policy.allowed_mrtd = [\"$(hex 9)\"]' ${BACKUP} > c.json && mv c.json ${BACKUP}"
+report 1 "$(grep -c '::warning::debug: .*different firmware' "${TMP}/another_MRTD_with_a_backup_disk/log")" "two firmware versions are warned about"
 assemble "no measurement with a backup disk" refused 3 4 "rm ${BACKUP}"
 assemble "a backup-disk VM with no RTMR0" refused 3 4 "jq '.policy.allowed_rtmr0 = [\"\"]' ${BACKUP} > c.json && mv c.json ${BACKUP}"
 for r in 1 2 3; do

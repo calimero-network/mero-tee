@@ -431,7 +431,7 @@ jobs:
       # The KMS firmware pairs of earlier signed releases, baked into this image
       # as PEER_ALLOWED_FIRMWARE so a replica on that firmware can still join.
       # release-metadata publishes this release's own pair and every one baked here,
-      # so 3 are carried: one below the script's total of 4.
+      # so 3 are carried: one below the 4 a KMS list holds.
       - name: Carry the KMS firmware pairs of earlier releases
         env:
           GH_TOKEN: ${{ github.token }}

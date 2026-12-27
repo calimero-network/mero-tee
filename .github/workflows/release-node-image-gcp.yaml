@@ -805,7 +805,11 @@ jobs:
           ARTIFACTS_DIR: ${{ steps.params.outputs.artifacts_dir }}
           COMPUTED_RTMRS: ${{ runner.temp }}/mkosi-evidence/computed.json
           ITA_API_KEY: ${{ secrets.ITA_API_KEY }}
-        run: bash scripts/release/node-image-gcp/measure-backup-disk-vm.sh
+        run: |
+          # The first VM is done with: without it, the second needs no more quota.
+          gcloud compute instances delete "${{ steps.params.outputs.instance_name }}" \
+            --project "${VM_PROJECT}" --zone "${VM_ZONE}" --delete-disks=all --quiet || true
+          bash scripts/release/node-image-gcp/measure-backup-disk-vm.sh
 
       - name: Build per-profile provenance record
         if: ${{ success() && steps.auth_mode.outputs.run_full_pipeline == 'true' && steps.gcp_access.outputs.can_run == 'true' }}
@@ -947,14 +951,15 @@ jobs:
           firewall_rule="${{ steps.params.outputs.firewall_rule }}"
 
           if [[ -n "${instance_name}" && -n "${vm_project}" && -n "${vm_zone}" ]]; then
-            # One call each: the second VM may not have been created.
+            # One call each: either VM may not exist. At once: a cancelled job has little time.
             for name in "${instance_name}" "${backup_disk_instance_name}"; do
               gcloud compute instances delete "${name}" \
                 --project "${vm_project}" \
                 --zone "${vm_zone}" \
                 --delete-disks=all \
-                --quiet || true
+                --quiet &
             done
+            wait
           else
             echo "Direct instance cleanup skipped (instance parameters unavailable)."
           fi

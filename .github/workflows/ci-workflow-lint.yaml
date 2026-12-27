@@ -184,9 +184,10 @@ jobs:
         shell: bash
         run: scripts/ci/tests/kms-get-version-info-test.sh
 
-      # Each release lists the firmware pairs (MRTD with RTMR0) it saw last, carried from earlier signed releases: the one rule for a
-      # valid pair list, the carry-forward (against fake gh and cosign) and the
-      # node release assembly that uses it.
+      # Each release lists the firmware pairs (MRTD with RTMR0) it saw last,
+      # carried from earlier signed releases: the one rule for a valid pair
+      # list, the carry-forward (against fake gh and cosign) and the node
+      # release assembly that uses it.
       - name: Check the firmware pair rules
         id: firmware_pairs_jq_test
         shell: bash
