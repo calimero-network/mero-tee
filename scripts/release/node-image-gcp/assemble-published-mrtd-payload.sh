@@ -135,6 +135,7 @@ validate_measurement_policy_file "artifacts/measurement-policy-candidates-locked
 ensure_policy_matches_mrtd "artifacts/mrtd-debug.json" "artifacts/measurement-policy-candidates-debug.json" "debug"
 ensure_policy_matches_mrtd "artifacts/mrtd-debug-read-only.json" "artifacts/measurement-policy-candidates-debug-read-only.json" "debug-read-only"
 ensure_policy_matches_mrtd "artifacts/mrtd-locked-read-only.json" "artifacts/measurement-policy-candidates-locked-read-only.json" "locked-read-only"
+split_profiles=()
 for profile in debug debug-read-only locked-read-only; do
   backup_disk_file="artifacts/measurement-policy-candidates-backup-disk-${profile}.json"
   validate_measurement_policy_file "${backup_disk_file}" "$(basename "${backup_disk_file}")"
@@ -148,9 +149,17 @@ for profile in debug debug-read-only locked-read-only; do
   if ! jq -e --slurpfile other "artifacts/measurement-policy-candidates-${profile}.json" '
     def mrtd: .policy.allowed_mrtd[0] | ascii_downcase | sub("^0x"; "");
     mrtd == ($other[0] | mrtd)' "${backup_disk_file}" >/dev/null; then
-    echo "::warning::${profile}: the VMs with and without a backup disk ran on different firmware; each firmware is listed for one of them only"
+    split_profiles+=("${profile}")
   fi
 done
+firmware_warning=""
+if [[ ${#split_profiles[@]} -gt 0 ]]; then
+  firmware_warning="Do not switch on a backup disk with this release: its nodes with and without one were measured on different firmware (${split_profiles[*]}), so wait for a release that measures both on the same firmware."
+  echo "::warning::${firmware_warning}"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    printf '> **Warning:** %s\n\n' "${firmware_warning}" >> "${GITHUB_STEP_SUMMARY}"
+  fi
+fi
 merod="$(bash "${script_dir}/merod-from-release-attestations.sh" artifacts mero-tee/versions.json)"
 
 # MRTD is firmware-only (TDVF) per GCP TDX docs; identical for all profiles.
@@ -419,6 +428,9 @@ run_url="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 {
   echo "## mero-tee release ${release_tag}"
   echo ""
+  if [[ -n "${firmware_warning}" ]]; then
+    printf '> **Warning:** %s\n\n' "${firmware_warning}"
+  fi
   echo "### Release metadata"
   echo ""
   echo "| Field | Value |"

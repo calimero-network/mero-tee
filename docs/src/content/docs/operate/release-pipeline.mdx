@@ -226,7 +226,9 @@ Workflow name **Release mero-tee**. Triggers: push to `master` touching
      It boots with `backup-dir`, so the image must also mount the disk.
      Its quote passes the same checks, and its RTMR1–3 must be the same.
      The release fails when this VM cannot be measured; it never publishes without this measurement.
-     When the two VMs ran on different Google firmware, the run warns: each firmware is then listed for one kind of node only.
+     When the two VMs ran on different Google firmware, each firmware is listed for one kind of node only.
+     The job summary and the release notes then say not to switch on a backup disk with this release.
+     Read the release notes for that warning before nodes with a backup disk run a release.
      The first VM is deleted before the second is created.
    - Emit `mrtd-<profile>.json` (MRTD + RTMR0–3), a provenance record, and the
      attestation artifacts.
