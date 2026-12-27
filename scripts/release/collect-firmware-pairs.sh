@@ -36,7 +36,7 @@ set -euo pipefail
 # carrying a pair nobody signed would let one forged release widen what the
 # KMS and merod admit.
 
-MAX_PAIRS=4 # distinct pairs, fresh included
+MAX_PAIRS=8 # distinct pairs, fresh included: a node release adds two per firmware, so four firmware versions
 MAX_RELEASES=20 # releases of the prefix examined
 OIDC_ISSUER="https://token.actions.githubusercontent.com"
 repo="${GITHUB_REPOSITORY:-calimero-network/mero-tee}"

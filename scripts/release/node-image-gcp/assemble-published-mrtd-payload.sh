@@ -116,6 +116,13 @@ if [[ ! -f artifacts/measurement-policy-candidates-locked-read-only.json ]]; the
   exit 1
 fi
 
+for profile in debug debug-read-only locked-read-only; do
+  if [[ ! -f "artifacts/measurement-policy-candidates-backup-disk-${profile}.json" ]]; then
+    echo "::error::Missing artifacts/measurement-policy-candidates-backup-disk-${profile}.json: the release publishes the firmware pair of a node with a backup disk too"
+    exit 1
+  fi
+done
+
 validate_mrtd_file "artifacts/mrtd-debug.json" "debug"
 validate_mrtd_file "artifacts/mrtd-debug-read-only.json" "debug-read-only"
 validate_mrtd_file "artifacts/mrtd-locked-read-only.json" "locked-read-only"
@@ -128,6 +135,17 @@ validate_measurement_policy_file "artifacts/measurement-policy-candidates-locked
 ensure_policy_matches_mrtd "artifacts/mrtd-debug.json" "artifacts/measurement-policy-candidates-debug.json" "debug"
 ensure_policy_matches_mrtd "artifacts/mrtd-debug-read-only.json" "artifacts/measurement-policy-candidates-debug-read-only.json" "debug-read-only"
 ensure_policy_matches_mrtd "artifacts/mrtd-locked-read-only.json" "artifacts/measurement-policy-candidates-locked-read-only.json" "locked-read-only"
+for profile in debug debug-read-only locked-read-only; do
+  backup_disk_file="artifacts/measurement-policy-candidates-backup-disk-${profile}.json"
+  validate_measurement_policy_file "${backup_disk_file}" "$(basename "${backup_disk_file}")"
+  # The same image on both VMs: only the firmware pair may differ.
+  if ! jq -e --slurpfile other "artifacts/measurement-policy-candidates-${profile}.json" '
+    def image: .policy | [.allowed_rtmr1, .allowed_rtmr2, .allowed_rtmr3] | map(map(ascii_downcase | sub("^0x"; "")));
+    image == ($other[0] | image)' "${backup_disk_file}" >/dev/null; then
+    echo "::error::${profile}: RTMR1-3 differ between the VMs with and without a backup disk"
+    exit 1
+  fi
+done
 merod="$(bash "${script_dir}/merod-from-release-attestations.sh" artifacts mero-tee/versions.json)"
 
 # MRTD is firmware-only (TDVF) per GCP TDX docs; identical for all profiles.
@@ -165,14 +183,17 @@ if [[ "${profiles_differ}" != "true" ]]; then
   exit 1
 fi
 
-# Each profile lists this release's firmware pair, then the pairs of earlier
+# Each profile lists this release's firmware pairs, without and then with a
+# backup disk (one, should the two be equal), then the pairs of earlier
 # signed releases (collect-firmware-pairs.sh), so a VM on firmware Google has
 # rolled out only to some regions is still admitted.
 collect_profile_pairs() {
   local profile="$1"
-  jq 'def hex: sub("^0x"; "") | ascii_downcase;
-      [{mrtd: (.policy.allowed_mrtd[0] // "" | hex), rtmr0: (.policy.allowed_rtmr0[0] // "" | hex)}]' \
-    "artifacts/measurement-policy-candidates-${profile}.json" > "artifacts/fresh-firmware-${profile}.json"
+  jq -s -L "${script_dir}/.." 'include "firmware-pairs";
+      def hex: sub("^0x"; "") | ascii_downcase;
+      map({mrtd: (.policy.allowed_mrtd[0] // "" | hex), rtmr0: (.policy.allowed_rtmr0[0] // "" | hex)}) | distinct_in_order' \
+    "artifacts/measurement-policy-candidates-${profile}.json" \
+    "artifacts/measurement-policy-candidates-backup-disk-${profile}.json" > "artifacts/fresh-firmware-${profile}.json"
   bash "${script_dir}/../collect-firmware-pairs.sh" \
     --fresh "artifacts/fresh-firmware-${profile}.json" \
     --tag-prefix mero-tee-v --exclude-tag "mero-tee-v${release_tag}" \

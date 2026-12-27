@@ -692,7 +692,7 @@ release checks against); retiring a cluster deletes only the running VMs.
 ## Retire a firmware pair
 
 A pair does not age out by itself.
-Each release re-lists what it carried, so an old pair stays listed until four newer ones displace it (see [Firmware pairs](/operate/release-pipeline/#firmware-pairs)).
+Each release re-lists what it carried, so an old pair stays listed until newer ones fill the list (see [Firmware pairs](/operate/release-pipeline/#firmware-pairs)).
 To retire one:
 
 1. Add the pair to `scripts/release/retired-firmware-pairs.json` and merge that to `master`:
@@ -702,6 +702,7 @@ To retire one:
    ```
 
    Node and KMS VMs measure different RTMR0 on the same firmware, so list the node pair and the KMS pair separately.
+   A node with a backup disk has a pair of its own: list that one too.
    A missing or malformed file stops every release run.
 2. Cut a new node release and a new KMS release; one without the other leaves the pair admitted.
    Their lists, including those baked into the KMS images, leave the pair out.

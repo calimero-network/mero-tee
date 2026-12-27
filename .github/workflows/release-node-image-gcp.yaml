@@ -89,6 +89,7 @@ jobs:
           bash -n scripts/release/node-image-gcp/resolve-release-gate.sh
           bash -n scripts/release/node-image-gcp/allocate-image-version.sh
           bash -n scripts/release/node-image-gcp/resolve-image-vm-parameters.sh
+          bash -n scripts/release/node-image-gcp/measure-backup-disk-vm.sh
           bash -n scripts/release/node-image-gcp/sweep-attestation-resources.sh
           bash -n scripts/release/node-image-gcp/assemble-published-mrtd-payload.sh
           bash -n scripts/release/node-image-gcp/sign-release-assets.sh
@@ -787,6 +788,25 @@ jobs:
           python3 scripts/attestation/shared/compute_rtmr.py compare \
             "${EVIDENCE_DIR}/computed.json" "${RUNNER_TEMP}/evidence.json" | tee -a "${GITHUB_STEP_SUMMARY}"
 
+      - name: Measure the image on a VM with a backup disk
+        if: ${{ success() && steps.auth_mode.outputs.run_full_pipeline == 'true' && steps.gcp_access.outputs.can_run == 'true' }}
+        env:
+          PROFILE: ${{ matrix.profile }}
+          INSTANCE_NAME: ${{ steps.params.outputs.backup_disk_instance_name }}
+          VM_PROJECT: ${{ steps.params.outputs.vm_project }}
+          VM_ZONE: ${{ steps.params.outputs.vm_zone }}
+          VM_MACHINE_TYPE: ${{ steps.params.outputs.vm_machine_type }}
+          VM_SUBNETWORK: ${{ steps.params.outputs.vm_subnetwork }}
+          FIREWALL_TAG: ${{ steps.params.outputs.firewall_tag }}
+          IMAGE_NAME: ${{ steps.params.outputs.image_name }}
+          IMAGE_PROJECT: ${{ steps.params.outputs.image_project }}
+          MEROD_VERSION: ${{ steps.params.outputs.merod_version }}
+          ADMIN_API_PORT: ${{ steps.params.outputs.admin_api_port }}
+          ARTIFACTS_DIR: ${{ steps.params.outputs.artifacts_dir }}
+          COMPUTED_RTMRS: ${{ runner.temp }}/mkosi-evidence/computed.json
+          ITA_API_KEY: ${{ secrets.ITA_API_KEY }}
+        run: bash scripts/release/node-image-gcp/measure-backup-disk-vm.sh
+
       - name: Build per-profile provenance record
         if: ${{ success() && steps.auth_mode.outputs.run_full_pipeline == 'true' && steps.gcp_access.outputs.can_run == 'true' }}
         run: |
@@ -917,20 +937,24 @@ jobs:
           path: ${{ steps.params.outputs.artifacts_dir }}
           if-no-files-found: warn
 
-      - name: Cleanup ephemeral TDX VM
+      - name: Cleanup ephemeral TDX VMs
         if: ${{ steps.auth_mode.outputs.run_full_pipeline == 'true' && steps.gcp_access.outputs.can_run == 'true' && always() }}
         run: |
           instance_name="${{ steps.params.outputs.instance_name }}"
+          backup_disk_instance_name="${{ steps.params.outputs.backup_disk_instance_name }}"
           vm_project="${{ steps.params.outputs.vm_project }}"
           vm_zone="${{ steps.params.outputs.vm_zone }}"
           firewall_rule="${{ steps.params.outputs.firewall_rule }}"
 
           if [[ -n "${instance_name}" && -n "${vm_project}" && -n "${vm_zone}" ]]; then
-            gcloud compute instances delete "${instance_name}" \
-              --project "${vm_project}" \
-              --zone "${vm_zone}" \
-              --delete-disks=all \
-              --quiet || true
+            # One call each: the second VM may not have been created.
+            for name in "${instance_name}" "${backup_disk_instance_name}"; do
+              gcloud compute instances delete "${name}" \
+                --project "${vm_project}" \
+                --zone "${vm_zone}" \
+                --delete-disks=all \
+                --quiet || true
+            done
           else
             echo "Direct instance cleanup skipped (instance parameters unavailable)."
           fi
