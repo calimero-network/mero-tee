@@ -201,7 +201,9 @@ jobs:
       - name: Check the recovery and backup disks are mounted safely
         id: app_disks_test
         shell: bash
-        run: scripts/ci/tests/calimero-init-app-disks-test.sh
+        run: |
+          scripts/ci/tests/calimero-init-app-disks-test.sh
+          scripts/ci/tests/calimero-init-app-disks-mount-test.sh
 
       # The backup uploader against a stand-in for mdma and the bucket: only
       # finished sealed files leave, and a crash or an outage at any step
