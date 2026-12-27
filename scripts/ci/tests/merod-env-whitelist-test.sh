@@ -67,7 +67,6 @@ ENV_WHITELIST = {
     "MEROD_RECOVERY_DIR",       # a fixed mount point
     "MEROD_BACKUP_DIR",         # a fixed mount point
     "MEROD_BACKUP_UPLOAD_STATE",  # a fixed path on the encrypted data disk
-    "MEROD_BACKUP_UPLOAD_URL",  # backup-upload-url, checked; merod only compares it with that state
     "MEROD_SETTINGS",           # a fixed path on /run/calimero; outbound-hosts, checked
     "MEROD_JOB_NODE",           # job node: "true"
     "MEROD_CLUSTER_IDENTITY",   # job node: 64 lowercase hex, checked

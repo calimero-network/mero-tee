@@ -225,7 +225,7 @@ and hex shapes.
 ### The recovery disk
 
 A node mdma creates with a recovery disk (attached as deviceName `recovery`) also
-carries **`recovery-dir`** metadata, the mount point (mdma: `/recovery`). On every
+carries **`recovery-dir`** metadata, the mount point, always `/recovery`. On every
 boot `calimero-init` finds the disk by `/dev/disk/by-id/google-recovery` only,
 formats it ext4 if it is blank (no filesystem, no partitions), refuses one that
 holds anything else, mounts it `nosuid,nodev,noexec`, and writes
@@ -233,7 +233,7 @@ holds anything else, mounts it `nosuid,nodev,noexec`, and writes
 
 | Metadata key | Value | When absent |
 | --- | --- | --- |
-| `recovery-dir` | An absolute path of plain names (`/recovery`), not under the data disk or a system path. Refused on a job node, and when no `recovery` disk is attached. | No recovery disk is mounted and merod writes no recovery files. |
+| `recovery-dir` | `/recovery`; anything else stops the boot. Refused on a job node, when no `recovery` disk is attached, and when what is mounted there is not that disk. | No recovery disk is mounted and merod writes no recovery files. |
 
 The disk is not encrypted under a KMS key, on purpose: merod seals every file on
 it to the X25519 key of whoever upgrades the app and signs it with its attested
@@ -243,7 +243,7 @@ nor plant one a holder accepts (core: `calimero_node::recovery_disk`).
 ### The backup disk
 
 A node mdma creates with a backup disk (attached as deviceName `backup`) also
-carries **`backup-dir`** metadata, the mount point. `calimero-init` treats it
+carries **`backup-dir`** metadata, the mount point, always `/backup`. `calimero-init` treats it
 exactly as the recovery disk: found by `/dev/disk/by-id/google-backup` only,
 formatted ext4 once if blank, refused if it holds anything else, mounted
 `nosuid,nodev,noexec` on every boot, and `MEROD_BACKUP_DIR` written to
@@ -251,7 +251,7 @@ formatted ext4 once if blank, refused if it holds anything else, mounted
 
 | Metadata key | Value | When absent |
 | --- | --- | --- |
-| `backup-dir` | As `recovery-dir`, and not the same mount point. Refused on a job node, and when no `backup` disk is attached. | No backup disk is mounted and merod writes no cluster-key backups. |
+| `backup-dir` | `/backup`; otherwise as `recovery-dir`, for the `backup` disk. | No backup disk is mounted and merod writes no cluster-key backups. |
 
 merod writes each app's snapshot there sealed under the cluster key, so a backup
 opens and restores only on a node that holds this cluster's key (core:
@@ -277,9 +277,11 @@ files to a bucket. The node holds no cloud credential:
    bucket's 45-day expiry never takes the only copy of one merod wrote once. A
    node given another mdma or bucket uploads everything to it from the start.
 5. What is uploaded is kept in `/mnt/data/backup-upload/state.json`. Its path is
-   written to `merod.env` as `MEROD_BACKUP_UPLOAD_STATE`, and the URL as
-   `MEROD_BACKUP_UPLOAD_URL`, so that a merod that removes old backups removes
-   only files listed there as uploaded to this mdma. `answeredAt` in it is when
+   written to `merod.env` as `MEROD_BACKUP_UPLOAD_STATE`, so that a merod that
+   removes old backups removes only files listed there. Before merod starts,
+   `calimero-init` removes the list when it is of another `backup-upload-url` or
+   another backup disk (by its UUID), or cannot be read; everything is then
+   uploaded once more. `answeredAt` in it is when
    mdma last answered a report (Unix seconds). It is written also when nothing
    was uploaded, up to about 10 minutes late, or once the upload under way ends.
    Older than 7 days, in the future or missing means that the helper is not
@@ -288,7 +290,9 @@ files to a bucket. The node holds no cloud credential:
    and at least one for every file of an app) go in tars of their own, and only
    while no other backup waits: after each such tar it looks for new ones. They
    are **not** listed in `state.json` but in `parts.db` beside it, which has no
-   limit and which merod does not read.
+   limit and which merod does not read. While less than 10% of the data disk is
+   free, no part is uploaded, as that list would grow; the error `data-disk-full`
+   stays until then, and other backups go on.
 7. These parts never change, so each is sent once. Every day the node asks mdma
    to have the bucket keep the tars it still wants for 45 days from then; mdma
    sets the time, and nobody can shorten it with mdma's account. A tar of which
@@ -306,10 +310,10 @@ is not in the future and at most 7 days old:
 "parts": {"keptBefore": 1766401200, "at": 1766404830}
 ```
 
-Every such part was in the bucket at `at`, in a tar renewed within the 3 days
-before, so it stays there for 35 days after merod's last use of that time. 0
+Every such part was in the bucket at `at`, in a tar renewed within the 2.5
+days before, so it stays there for 35 days after merod's last use of that time. 0
 means none may be deleted, as after the clock went back or while a renewal is
-over 3 days late. The time goes **back** when an older part waits again, so
+over 2.5 days late. The time goes **back** when an older part waits again, so
 merod must read it before each clean-up. While the helper cannot read all parts
 or renew their tars, `at` stays as it was.
 
@@ -346,6 +350,9 @@ when a waiting file disappears, and when the backup disk is nearly full. It
 cannot notice a file the host hides from the node or removes before the helper
 first saw it, nor that merod stopped writing backups while the disk has space.
 Neither the host nor mdma can read a sealed file.
+
+To get backups back from the bucket, follow "Runbook: get a cluster's backups
+back from the bucket" in mdma's `K8S-DEPLOYMENT.md`.
 
 merod trusts the KMS only if its quote matches the signed release the
 environment names (`MERO_KMS_RELEASE_TAG`, else `MERO_KMS_VERSION`, else

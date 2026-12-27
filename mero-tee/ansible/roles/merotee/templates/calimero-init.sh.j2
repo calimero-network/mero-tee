@@ -1220,15 +1220,11 @@ fi
 # ext4 is refused, not formatted: it may be another node's backups.
 mount_app_disk() {
   local name="$1" dir="$2" label="$3"
-  local device="/dev/disk/by-id/google-$name" fs
+  local device="/dev/disk/by-id/google-$name" fs mounted
   [[ "${JOB_NODE:-}" != true ]] \
     || fatal "instance metadata '$name-dir' is set on a job node, which holds no app data"
-  [[ "$dir" =~ ^(/[A-Za-z0-9_-]{1,64}){1,8}$ ]] \
-    || fatal "instance metadata '$name-dir' must be an absolute path of plain names"
-  case "$dir" in
-    "$DATA_MOUNT"|"$DATA_MOUNT"/*|/etc|/etc/*|/usr|/usr/*|/run|/run/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/boot|/boot/*|/var|/var/*)
-      fatal "$name-dir $dir is a system path or inside the data disk" ;;
-  esac
+  [[ "$dir" == "/$name" ]] \
+    || fatal "instance metadata '$name-dir' must be /$name"
   for _ in $(seq 1 60); do
     [[ -b "$device" ]] && break
     sleep 1
@@ -1252,6 +1248,10 @@ mount_app_disk() {
     mount -t ext4 -o nosuid,nodev,noexec "$device" "$dir" >>"$LOG" 2>&1 \
       || fatal "could not mount the $name disk at $dir"
   fi
+  # Two mounts at $dir are two lines, which is no path either.
+  mounted="$(readlink -f "$(findmnt -n -o SOURCE --mountpoint "$dir")" || true)"
+  [[ -n "$mounted" && "$mounted" == "$(readlink -f "$device")" ]] \
+    || fatal "what is mounted at $dir is not the $name disk"
   chmod 0700 "$dir"
   log "The $name disk is mounted at $dir ($(df -h --output=size "$dir" 2>/dev/null | tail -1 | tr -d ' ')); merod --$name-dir writes there"
 }
@@ -1266,8 +1266,6 @@ if [[ -n "$RECOVERY_DIR" ]]; then
 fi
 BACKUP_DIR="$(get_meta backup-dir | tr -d '\r\n')"
 if [[ -n "$BACKUP_DIR" ]]; then
-  [[ "$BACKUP_DIR" != "$RECOVERY_DIR" ]] \
-    || fatal "instance metadata 'backup-dir' and 'recovery-dir' name the same mount point"
   mount_app_disk backup "$BACKUP_DIR" calimero-backup
   printf 'MEROD_BACKUP_DIR="%s"\n' "$(env_file_value "$BACKUP_DIR")" >> /etc/calimero/merod.env
   chmod 0644 /etc/calimero/merod.env
@@ -1291,11 +1289,19 @@ if [[ -n "$BACKUP_UPLOAD_URL" ]]; then
     || fatal "could not bind the backup disk for calimero-backup-upload"
   mkdir -p "$DATA_MOUNT/backup-upload"
   chmod 0700 "$DATA_MOUNT/backup-upload"
+  # merod removes an old backup once this list, of this URL and this disk, names it.
+  BACKUP_UPLOAD_STATE="$DATA_MOUNT/backup-upload/state.json"
+  BACKUP_DISK_NOTE="$DATA_MOUNT/backup-upload/disk"
+  BACKUP_DISK_UUID="$(blkid -o value -s UUID /dev/disk/by-id/google-backup 2>/dev/null || true)"
+  LISTED_URL="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["url"])' "$BACKUP_UPLOAD_STATE" 2>/dev/null || true)"
+  if [[ -z "$BACKUP_DISK_UUID" || "$LISTED_URL" != "$BACKUP_UPLOAD_URL" \
+      || "$(cat "$BACKUP_DISK_NOTE" 2>/dev/null || true)" != "$BACKUP_DISK_UUID" ]]; then
+    rm -f "$BACKUP_UPLOAD_STATE" || fatal "could not remove the list of uploads of another disk or URL"
+  fi
+  printf '%s\n' "$BACKUP_DISK_UUID" > "$BACKUP_DISK_NOTE"
   chown -R calimero-backup: "$DATA_MOUNT/backup-upload"
   printf 'BACKUP_UPLOAD_URL="%s"\n' "$BACKUP_UPLOAD_URL" > "$BACKUP_UPLOAD_ENV"
-  # merod removes an old backup only once this state, of this same URL, lists it.
-  printf 'MEROD_BACKUP_UPLOAD_STATE="%s"\n' "$DATA_MOUNT/backup-upload/state.json" >> /etc/calimero/merod.env
-  printf 'MEROD_BACKUP_UPLOAD_URL="%s"\n' "$BACKUP_UPLOAD_URL" >> /etc/calimero/merod.env
+  printf 'MEROD_BACKUP_UPLOAD_STATE="%s"\n' "$BACKUP_UPLOAD_STATE" >> /etc/calimero/merod.env
   chmod 0644 /etc/calimero/merod.env
 fi
 

@@ -171,6 +171,10 @@ class Case(unittest.TestCase):
         self.named = mock.patch.object(m, "written", lambda info: int(info.st_mtime))
         self.named.start()
         self.addCleanup(self.named.stop)
+        # However full the disk is that the tests run on.
+        self.reserve = mock.patch.object(m, "DATA_FREE_PERCENT", 0)
+        self.reserve.start()
+        self.addCleanup(self.reserve.stop)
 
     def put(self, path, content=b"sealed", age=60):
         file = self.root / path
@@ -557,6 +561,18 @@ class WhenThingsFail(Case):
                 self.cloud.link = link
                 self.assertIn(self.run_pass(), ("mdma-refused", "bad-url", "bucket-unreachable"))
         self.assertEqual(self.cloud.puts, 0)
+
+    def test_a_link_whose_object_is_no_name_is_refused(self):
+        self.put("app/segments/0")
+        for name in (["x"], {"x": 1}, 5, True, None, "", "x" * 513, "\ud800"):
+            with self.subTest(name):
+                self.cloud.link = {"object": name, "url": f"https://{m.BUCKET_HOST}/bucket/x"}
+                for file in self.home.glob("*.*[!m]"):  # each from the start; the key stays
+                    file.unlink()
+                self.assertEqual(self.run_pass(), "mdma-refused")
+        self.assertEqual(self.cloud.puts, 0)
+        self.cloud.link = {"object": "x" * 512, "url": f"https://{m.BUCKET_HOST}/bucket/{'x' * 512}"}
+        self.assertIsNone(self.run_pass())
 
     def test_an_answer_without_the_bucket_is_refused(self):
         self.put("a")
@@ -1142,6 +1158,48 @@ class FileParts(Case):
         self.assertIn("app/1.snap", self.paths())
         self.assertEqual(self.paths().count("app/segments/000"), 2)
 
+    def test_a_list_damaged_inside_is_started_anew(self):
+        self.parts(200)
+        self.run_pass()
+        file = self.home / "parts.db"
+        file.write_bytes(file.read_bytes()[:4096] + b"\xff" * (file.stat().st_size - 4096))
+        up = self.uploader()
+        self.assertEqual(self.run_pass(up), "state-unwritable")
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.paths().count("app/segments/000"), 2)
+
+    def test_an_error_that_is_no_damage_keeps_the_list(self):
+        self.parts(2)
+        up = self.uploader()
+        self.run_pass(up)
+        for query, values in (("SELECT ?", ([],)), ("SELECT ?", ()), ("INSERT INTO done SELECT * FROM done", ())):
+            with self.subTest(query), self.assertRaisesRegex(m.Failed, "state-unwritable"):
+                up.parts.done._run(lambda db, query=query, values=values: db.execute(query, values))
+            self.assertEqual(len(up.parts.done), 2)
+
+    def test_no_part_leaves_while_the_data_disk_is_nearly_full(self):
+        self.parts(1)
+        up, real = self.uploader(), os.statvfs
+
+        def nearly_full(path):
+            if path == str(self.root):
+                return real(path)
+            self.assertEqual(path, str(self.home))
+            return mock.Mock(f_blocks=100, f_bavail=free, f_files=100, f_favail=100)
+
+        self.reserve.stop()
+        self.addCleanup(self.reserve.start)
+        with mock.patch.object(m.os, "statvfs", nearly_full):
+            free = m.DATA_FREE_PERCENT - 1
+            for name in ("1", "2"):
+                self.snapshot(name)
+                self.assertEqual(self.run_pass(up), "data-disk-full")
+                self.assertEqual(self.cloud.reports[-1]["error"], "data-disk-full")
+            self.assertEqual(self.paths(), ["app/1.snap", "app/1.snap.manifest", "app/2.snap", "app/2.snap.manifest"])
+            free += 1
+            self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.tars()[2:], [["app/segments/000"]])
+
     def test_a_list_that_cannot_be_kept_stops_the_parts_alone(self):
         self.parts(2)
         (self.home / "parts.db").mkdir()
@@ -1505,13 +1563,13 @@ class Renewal(Case):
             self.ahead += m.KEPT_SECONDS
         self.assertAlmostEqual(self.saved()["keptBefore"], now + 86400 + m.KEPT_SECONDS - m.PARTS_MARGIN, delta=60)
 
-    def test_merod_may_delete_none_once_a_renewal_is_three_days_late_or_the_bucket_is_another(self):
+    def test_merod_may_delete_none_once_a_renewal_is_late_or_the_bucket_is_another(self):
         self.run_pass(self.up)
         self.cloud.fail["renew"] = 503
         self.days(2)
         self.run_pass(self.up)
         self.assertGreater(self.saved()["keptBefore"], 0)
-        self.days(2)
+        self.days(0.6)
         self.run_pass(self.up)
         self.assertEqual(self.saved()["keptBefore"], 0)
         self.cloud.fail.clear()
@@ -1872,7 +1930,7 @@ class WhatCoreReads(Case):
 
     def test_the_example_is_what_the_helper_writes(self):
         # core's tests pin the same digest: a change here is a change of the format.
-        self.assertEqual(hashlib.sha256(EXAMPLE.read_bytes()).hexdigest(), "49e74de564cf0609bdeb9328332dc3dc6418fa71b736de559b8316104d19b382")
+        self.assertEqual(hashlib.sha256(EXAMPLE.read_bytes()).hexdigest(), "1b5c30c6545c1f83427da7f63c78f703008185f60751e3d28bb5f53832acdca2")
         example = json.loads(EXAMPLE.read_text())
         for path, (size, mtime_ns, _) in example["done"].items():
             file = self.put(path, bytes(size))

@@ -33,8 +33,8 @@ as are the small ones once they are many, and what is left goes into a new one.
 
 merod may delete a part whose change time and modification time are both before
 `parts.keptBefore` of STATE_FILE, while `parts.at` is not in the future and at
-most 7 days old: every such part is in the bucket, in a tar renewed within 3 days
-before `at`.
+most 7 days old: every such part is in the bucket, in a tar renewed within 2.5
+days before `at`.
 
 Environment: BACKUP_DIR, BACKUP_UPLOAD_URL, STATE_FILE, NODE_KEY_FILE.
 """
@@ -87,11 +87,13 @@ ROWS = 10_000  # of the parts' list, read at once
 RENEW_SECONDS = 86400
 RENEW_OBJECTS = 16  # in one request: what mdma takes
 RENEW_REQUESTS = 10  # in a row, or for a minute, before other work goes on
-# merod goes by `at` for 7 days, and what it deletes must stay restorable for 35 of the bucket's 45.
-LATE_SECONDS = 3 * 86400
+# merod goes by `at` for 7 days, mdma skips a renewal within 12 hours of the last one, and
+# what merod deletes must stay restorable for 35 of the bucket's 45.
+LATE_SECONDS = 60 * 3600
 SMALL_TAR, MANY_SMALL = 8 * 2**20, 500  # so many tars below that size are packed into fewer
 MEMBER_BYTES = 1024  # of a tar for each file beside its content, so one full of tiny files is not small
 PARTS_MARGIN = 3600  # far longer than merod takes from a part's last byte to its final name
+DATA_FREE_PERCENT = 10  # of the data disk, which merod's store needs: below it no part leaves, as PARTS_FILE would grow
 KEPT_SECONDS = 600  # how often STATE_FILE is written when only its times are new
 MAX_ANSWER_BYTES = 65536
 BUCKET_HOST = "storage.googleapis.com"
@@ -231,6 +233,16 @@ def other_half(fd, path, now):
     return seen if seen and listable(other, seen) else None
 
 
+def free_percent(folder):
+    """Of the disk `folder` is on, by space or by number of files, whichever is less."""
+    try:
+        disk = os.statvfs(folder)
+    except OSError:
+        return 0
+    shares = ((disk.f_bavail, disk.f_blocks), (disk.f_favail, disk.f_files))
+    return min((100 * free // total for free, total in shares if total), default=0)
+
+
 def tar_stream(root, batch):
     """The tar of `batch` ({path: [size, mtime_ns]}), the same bytes every time, in chunks of about CHUNK."""
     kept = bytearray()
@@ -318,6 +330,8 @@ class Mdma:
         try:
             name, url = answer["object"], answer["url"]
             parts = urlsplit(url)
+            if not 1 <= len(name.encode()) <= 512:
+                raise ValueError("no object name")
         except (AttributeError, KeyError, TypeError, ValueError) as error:
             raise Failed("mdma-refused") from error
         if (parts.scheme, parts.netloc) != ("https", BUCKET_HOST):
@@ -374,7 +388,7 @@ class PartList:
             if self.db is not None:
                 self.db.close()
                 self.db = None
-            if not isinstance(error, sqlite3.OperationalError):  # damaged, not a full or failing disk
+            if getattr(error, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
                 with contextlib.suppress(OSError):
                     os.unlink(self.file)
             raise Failed("state-unwritable") from error
@@ -406,6 +420,8 @@ class PartList:
         return self._run(lambda db: db.execute("SELECT count(*) FROM done").fetchone()[0])
 
     def check_writable(self):
+        if free_percent(os.path.dirname(self.file)) < DATA_FREE_PERCENT:
+            raise Failed("data-disk-full")
         self._run(lambda db: db.execute("UPDATE place SET url = url"))
 
     def add(self, name, files, at):
@@ -714,22 +730,13 @@ class Uploader:
         oldest = min(self.state.oldest(leaving), self.parts.oldest(leaving))
         return None if oldest == math.inf else max(0, min(int(now), oldest))
 
-    def disk_free_percent(self):
-        """Of the backup disk, by space or by number of files, whichever is less."""
-        try:
-            disk = os.statvfs(self.root)
-        except OSError:
-            return 0
-        shares = ((disk.f_bavail, disk.f_blocks), (disk.f_favail, disk.f_files))
-        return min((100 * free // total for free, total in shares if total), default=0)
-
     def tell(self, error, uploaded=None, leaving=None):
         """Report how it stands. Whether mdma confirms `uploaded`, whose files `leaving` do not count as waiting."""
         self.check_clock()
         with contextlib.suppress(Failed):  # said as an error by what needs the list
             self.renewed_at = self.parts.done.oldest_renewal()
         waits = self.pending_since(time.time(), leaving or {})
-        confirmed, bucket = self.mdma.report(waits, error, self.disk_free_percent(), uploaded, self.renewed_at)
+        confirmed, bucket = self.mdma.report(waits, error, free_percent(self.root), uploaded, self.renewed_at)
         self.told, self.told_at = True, time.monotonic()
         answered_before, self.answered_at = self.answered_at, int(time.time())
         if bucket != self.bucket:

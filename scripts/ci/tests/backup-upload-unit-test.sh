@@ -114,7 +114,13 @@ sudo systemctl start "$PROBE_UNIT" \
 block="$(sed -n '/^BACKUP_UPLOAD_URL=/,/^fi$/p' "$TEMPLATE")"
 [[ -n "$block" ]] || fail "could not find the backup-upload-url block in calimero-init"
 run_block() { # URL BACKUP_DIR
-  rm -rf "$WORK/init" && mkdir -p "$WORK/init"
+  rm -rf "$WORK/init"
+  boot_again "$@"
+}
+DISK=1111-aaaa
+boot_again() { # URL BACKUP_DIR, on what the last boot left
+  mkdir -p "$WORK/init"
+  rm -f "$WORK/init/did"
   (
     # The block reads and calls all of these.
     # shellcheck disable=SC2032,SC2034,SC2329
@@ -124,6 +130,7 @@ run_block() { # URL BACKUP_DIR
       fatal() { echo "$*" >&2; exit 9; }
       mountpoint() { return 1; }
       mount() { echo "mount $*" >>"$WORK/init/did"; [[ "$2" != /unmountable ]]; }
+      blkid() { [[ "${*: -1}" == /dev/disk/by-id/google-backup && -n "$DISK" ]] && printf '%s\n' "$DISK"; }
       chown() { echo "chown $*" >>"$WORK/init/did"; }
       URL="$1"
     }
@@ -135,11 +142,42 @@ run_block "https://manager.example.test" /backup || fail "a good URL was refused
 [[ "$(cat "$WORK/init/backup-upload.env")" == 'BACKUP_UPLOAD_URL="https://manager.example.test"' ]] \
   || fail "the env file is not what the unit reads"
 state="$(sed -n "s#^Environment=STATE_FILE=/mnt/data#${WORK}/init#p" "$UNIT")"
-[[ "$(cat "$WORK/init/merod.env")" == "MEROD_BACKUP_UPLOAD_STATE=\"${state}\"
-MEROD_$(cat "$WORK/init/backup-upload.env")" ]] \
-  || fail "merod is not told where the uploader keeps its state, and its very URL"
+[[ "$(cat "$WORK/init/merod.env")" == "MEROD_BACKUP_UPLOAD_STATE=\"${state}\"" ]] \
+  || fail "merod is not told where the uploader keeps its state"
 [[ "$(cat "$WORK/init/did")" == "mount --bind /backup $WORK/init/backup
 chown -R calimero-backup: $WORK/init/backup-upload" ]] || fail "the uploader is not given its disk and state"
+# The list merod goes by stays only while it is of this URL and this disk.
+list_after() { # WHAT, "kept" or "removed"
+  local now=removed
+  boot_again "https://manager.example.test" /backup || fail "$1: the boot stopped"
+  [[ ! -e "$state" ]] || now=kept
+  [[ "$now" == "$2" ]] || fail "$1: the list was $now"
+}
+write_list() { printf '{"format": 1, "url": "%s", "done": {}}' "${1:-https://manager.example.test}" >"$state"; }
+write_list
+list_after "the same disk and URL" kept
+list_after "the same disk and URL once more" kept
+DISK=2222-bbbb
+list_after "another disk" removed
+write_list
+list_after "that other disk again" kept
+write_list "https://other.example.test"
+list_after "another URL" removed
+for damaged in '' '{"format": 1, "url": "https://manager.exam' '[]' '{"url": ["https://manager.example.test"]}'; do
+  printf '%s' "$damaged" >"$state"
+  list_after "a damaged list ($damaged)" removed
+done
+write_list
+DISK=""
+list_after "a disk whose UUID cannot be read" removed
+write_list
+list_after "a disk whose UUID cannot be read, again" removed
+DISK=2222-bbbb
+write_list
+list_after "a disk that can be read again" removed
+write_list
+rm "$WORK/init/backup-upload/disk"
+list_after "no note of the disk" removed
 run_block "https://manager.example.test" /unmountable && fail "went on without the backup disk"
 [[ -d "$WORK/init/uploader-root" ]] || fail "no root for the uploader"
 run_block "" /backup || fail "no URL must be fine"
