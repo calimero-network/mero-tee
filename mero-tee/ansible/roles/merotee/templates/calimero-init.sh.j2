@@ -1304,6 +1304,8 @@ if [[ -n "$BACKUP_UPLOAD_URL" ]]; then
   chown -R calimero-backup: "$DATA_MOUNT/backup-upload"
   printf 'BACKUP_UPLOAD_URL="%s"\n' "$BACKUP_UPLOAD_URL" > "$BACKUP_UPLOAD_ENV"
   printf 'MEROD_BACKUP_UPLOAD_STATE="%s"\n' "$BACKUP_UPLOAD_STATE" >> /etc/calimero/merod.env
+  # The very value the uploader notes in that list: merod goes by a list of this URL only.
+  printf 'MEROD_BACKUP_UPLOAD_URL="%s"\n' "$BACKUP_UPLOAD_URL" >> /etc/calimero/merod.env
   chmod 0644 /etc/calimero/merod.env
 fi
 

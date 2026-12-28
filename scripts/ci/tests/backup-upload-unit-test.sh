@@ -142,8 +142,10 @@ run_block "https://manager.example.test" /backup || fail "a good URL was refused
 [[ "$(cat "$WORK/init/backup-upload.env")" == 'BACKUP_UPLOAD_URL="https://manager.example.test"' ]] \
   || fail "the env file is not what the unit reads"
 state="$(sed -n "s#^Environment=STATE_FILE=/mnt/data#${WORK}/init#p" "$UNIT")"
-[[ "$(cat "$WORK/init/merod.env")" == "MEROD_BACKUP_UPLOAD_STATE=\"${state}\"" ]] \
-  || fail "merod is not told where the uploader keeps its state"
+# merod goes by the list only when the URL in it, which the uploader takes from its env file, is this one.
+[[ "$(cat "$WORK/init/merod.env")" == "MEROD_BACKUP_UPLOAD_STATE=\"${state}\"
+MEROD_$(cat "$WORK/init/backup-upload.env")" ]] \
+  || fail "merod is not told where the uploader keeps its state, and the same URL"
 [[ "$(cat "$WORK/init/did")" == "mount --bind /backup $WORK/init/backup
 chown -R calimero-backup: $WORK/init/backup-upload" ]] || fail "the uploader is not given its disk and state"
 # The list merod goes by stays only while it is of this URL and this disk.
