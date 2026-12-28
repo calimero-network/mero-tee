@@ -740,7 +740,6 @@ class Uploader:
         self.told, self.told_at = True, time.monotonic()
         answered_before, self.answered_at = self.answered_at, int(time.time())
         if bucket != self.bucket:
-            before = self.bucket, self.state.done, self.kept, answered_before
             if self.state.done:
                 self.state.more, self.state.looked = int(time.time()), False
                 log("mdma uses another bucket; uploading everything to it")
@@ -748,7 +747,10 @@ class Uploader:
             try:
                 self.save()  # merod must not go by what another bucket holds
             except Failed:
-                self.bucket, self.state.done, self.kept, self.answered_at = before
+                # Unknown until mdma answers again: no save before that may bring back the old list.
+                self.bucket, self.answered_at = None, answered_before
+                with contextlib.suppress(OSError):
+                    os.unlink(self.state_file)
                 raise
             self.parts.done.uploads_to(bucket)
         return confirmed

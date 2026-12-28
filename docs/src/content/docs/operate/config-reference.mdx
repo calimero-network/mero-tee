@@ -347,8 +347,9 @@ Some files are left out, which is an error for as long as they are there:
 An entry under `done` in `state.json` says which bytes were read from the disk
 and confirmed in the bucket, not that merod wrote them: the host can change the
 backup disk. merod must ignore an entry older than 9 days: after a bucket change
-that could not be written there yet, the entries for the old bucket stay, and
-only their age tells merod to stop going by them.
+that could not be written there, the helper removes the file. On a disk that has
+become read-only it cannot do that either: the entries for the old bucket stay,
+and only their age tells merod to stop going by them.
 
 mdma alerts when a node stops reporting, when a file waits or an error lasts,
 when a waiting file disappears, and when the backup disk is nearly full. It

@@ -1922,15 +1922,31 @@ class AnotherDestination(Case):
         self.assertIsNone(self.run_pass(other))
         self.assertEqual(self.paths(), ["a", "a"])
 
-    def test_another_bucket_that_could_not_be_noted_counts_as_no_answer(self):
+    def test_another_bucket_that_could_not_be_noted_leaves_merod_nothing_to_go_by(self):
         self.put("a")
+        self.put("app/segments/b")
         up = self.uploader()
-        self.run_pass(up)
+        for _ in range(2):
+            self.run_pass(up)
+        file, blocked = self.home / "state.json", self.home / "state.json.tmp"
+        self.assertEqual(list(json.loads(file.read_text())["done"]), ["a"])
+        self.assertGreater(up.kept["keptBefore"], 0)
         up.answered_at, self.cloud.bucket = 5, "new"
-        with mock.patch.object(m.Uploader, "save", side_effect=m.Failed("state-unwritable")), \
-                self.assertRaises(m.Failed):
+        blocked.mkdir()
+        with self.assertRaisesRegex(m.Failed, "state-unwritable"):
             up.tell(None)
-        self.assertEqual((up.answered_at, list(up.state.done)), (5, ["a"]))
+        self.assertFalse(file.exists())
+        self.assertEqual(up.answered_at, 5)  # it counts as no answer
+        # What is saved next, before mdma is asked again, must not bring the old bucket's list back.
+        blocked.rmdir()
+        up.tell_merod()
+        up.save()
+        saved = json.loads(file.read_text())
+        self.assertEqual((saved["bucket"], saved["done"], saved["parts"]["keptBefore"]), (None, {}, 0))
+        for later in (lambda: up, self.uploader):  # also after a restart
+            self.assertIsNone(self.run_pass(later()))
+            self.assertEqual(sorted(self.paths()), ["a", "a", "app/segments/b", "app/segments/b"])
+        self.assertEqual((json.loads(file.read_text())["bucket"], list(up.state.done)), ("new", ["a"]))
 
     def test_another_bucket_gets_everything_again(self):
         self.put("a")
@@ -2116,7 +2132,7 @@ class WhatCoreReads(Case):
         self.cloud.fail["uploads"] = 503
         up.last_error = "x"
         self.run_pass(up)
-        self.assertEqual((up.bucket, list(up.state.done)), ("bucket", ["a"]))
+        self.assertEqual((up.bucket, list(up.state.done)), (None, []))
         up.state_file, up.last_error = str(self.home / "state.json"), "x"
         self.run_pass(up)
         self.assertEqual((self.saved()["bucket"], self.saved()["done"]), ("new", {}))
