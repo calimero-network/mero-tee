@@ -392,10 +392,11 @@ class WhatLeaves(Case):
 
     def test_a_full_copy_waits_for_its_manifest_but_not_for_its_proof(self):
         copy = "app/00000000000000004211.7.9f2c03ab.snap"
-        up = self.uploader()
         self.put(copy)
-        self.assertIsNone(self.run_pass(up))
-        self.assertEqual(self.cloud.puts, 0)
+        for up in (self.uploader(), self.uploader()):  # also after a restart
+            self.assertIsNone(self.run_pass(up))
+            self.assertEqual(self.cloud.puts, 0)
+            self.assertEqual(json.loads((self.home / "state.json").read_text())["done"], {})
         self.put(f"{copy}.manifest")
         self.assertIsNone(self.run_pass(up))
         self.assertEqual(self.paths(), [copy, f"{copy}.manifest"])
