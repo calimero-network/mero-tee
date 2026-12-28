@@ -58,9 +58,9 @@ from urllib.parse import urlsplit
 
 PASS_SECONDS = 60
 SETTLE_SECONDS = 5  # merod writes some files in place: one still changing is left for the next pass
-# Uploaded again after a week, so the bucket's 45 days always cover a file merod
-# wrote once, and one it replaced for the 35 days it must stay restorable.
-REFRESH_SECONDS = 7 * 86400
+# When a file still there goes again. More than merod's 7 days between full copies, or each
+# would go twice. Less than the bucket's 45 days minus the 35 a file must stay restorable.
+REFRESH_SECONDS = 9 * 86400
 BATCH_BYTES = 256 * 2**20
 BATCH_FILES = 10_000
 # Of one file, or a snapshot with its manifest: mdma gives no link above 300 GiB, for the whole tar.
@@ -522,7 +522,7 @@ class Queue:
         self.loose = math.inf  # from when the oldest part is that is not uploaded
 
     def since(self, entry, seen, now):
-        """Since when a file waits: not uploaded as it is now, or not for a week. None when it does not."""
+        """Since when a file waits: not uploaded as it is now, or not for REFRESH_SECONDS. None when it does not."""
         if entry is None or entry[:2] != seen:
             return seen[1] // 10**9
         if self.parts:

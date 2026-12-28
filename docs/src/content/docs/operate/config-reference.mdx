@@ -265,7 +265,8 @@ files to a bucket. The node holds no cloud credential:
 
 1. Once a minute it packs every finished file not uploaded yet into one tar (a
    new object starts at 256 MiB; a new `.snap` and its `.manifest` go together,
-   and one of them alone waits for the other) and asks mdma for a link, signing
+   and one of them alone waits for the other; a `.snap.proof` and the changes in
+   `pieces/` go by themselves) and asks mdma for a link, signing
    the request with the node's TLS key, which mdma has checked against the
    node's quote.
 2. The link creates one new object, of exactly that size and MD5. It cannot
@@ -273,7 +274,7 @@ files to a bucket. The node holds no cloud credential:
 3. A file counts as uploaded only once the bucket's answer matches and mdma has
    read the object back. Until then it is retried, also across restarts; merod
    never waits for it.
-4. Every state backup still in the directory is uploaded again after 7 days, so the
+4. Every state backup still in the directory is uploaded again after 9 days, so the
    bucket's 45-day expiry never takes the only copy of one merod wrote once. A
    node given another mdma or bucket uploads everything to it from the start.
 5. What is uploaded is kept in `/mnt/data/backup-upload/state.json`. Its path is
@@ -301,7 +302,8 @@ files to a bucket. The node holds no cloud credential:
    packed into fewer. A tar the bucket lost is uploaded again.
 
 **What merod may delete.** A file outside `segments/`: only when `done` in
-`state.json` lists it with its size and time, at most 7 days old. A part: only
+`state.json` lists it with its size and time, at most 9 days old: the bucket
+then keeps it for 35 days more. A part: only
 when both its change time (`ctime`) and its modification time are before
 `parts.keptBefore` (Unix seconds), and `parts.at`, the time that was found out,
 is not in the future and at most 7 days old:
@@ -341,7 +343,7 @@ Some files are left out, which is an error for as long as they are there:
 
 An entry under `done` in `state.json` says which bytes were read from the disk
 and confirmed in the bucket, not that merod wrote them: the host can change the
-backup disk. merod must ignore an entry older than 7 days: after a bucket change
+backup disk. merod must ignore an entry older than 9 days: after a bucket change
 that could not be written there yet, the entries for the old bucket stay, and
 only their age tells merod to stop going by them.
 

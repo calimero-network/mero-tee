@@ -33,7 +33,8 @@ m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 m.log = lambda _: None
 
-WEEK = m.REFRESH_SECONDS
+REFRESH = m.REFRESH_SECONDS
+BUCKET_DAYS, RESTORABLE_DAYS = 45, 35
 EXAMPLE = Path(__file__).parent / "fixtures/backup-upload-state.json"  # core's tests hold a copy
 
 
@@ -285,22 +286,22 @@ class WhatLeaves(Case):
         self.run_pass()
         self.assertEqual(self.cloud.members(), [("a", b"one"), ("a", b"two!")])
 
-    def test_a_week_later_everything_still_there_is_sent_again(self):
+    def test_everything_still_there_is_sent_again_in_time(self):
         self.put("a")
         up = self.uploader()
         self.run_pass(up)
-        up.state.done["a"][2] -= WEEK - 100
+        up.state.done["a"][2] -= REFRESH - 100
         self.run_pass(up)
         self.assertEqual(self.cloud.puts, 1)
         up.state.done["a"][2] -= 200
         self.run_pass(up)
         self.assertEqual(self.cloud.puts, 2)
 
-    def test_a_clock_that_went_back_does_not_stop_the_weekly_copy(self):
+    def test_a_clock_that_went_back_does_not_stop_the_repeated_copy(self):
         self.put("a")
         up = self.uploader()
         self.run_pass(up)
-        up.state.done["a"][2] += 10 * WEEK
+        up.state.done["a"][2] += 10 * REFRESH
         self.run_pass(up)
         self.assertEqual(self.cloud.puts, 2)
 
@@ -340,11 +341,11 @@ class WhatLeaves(Case):
         (self.root / "a").unlink()
         self.assertIsNone(self.run_pass(up))
 
-    def test_a_file_core_removed_during_its_weekly_copy_is_no_error(self):
+    def test_a_file_core_removed_during_its_repeated_copy_is_no_error(self):
         self.put("a")
         up = self.uploader()
         self.run_pass(up)
-        up.state.done["a"][2] -= WEEK
+        up.state.done["a"][2] -= REFRESH
         self.cloud.fail["put"] = 503
         self.assertEqual(self.run_pass(up), "bucket-refused")
         self.assertEqual(list(up.inflight["files"]), ["a"])
@@ -367,6 +368,51 @@ class WhatLeaves(Case):
             self.assertIsNone(self.run_pass(up))
         self.assertEqual(self.cloud.puts, 2)
         self.assertEqual(self.paths(), ["app/1.snap", "app/1.snap.manifest", "app/2"])
+
+    def test_a_file_stays_restorable_after_its_last_upload(self):
+        # merod goes by an entry of `done` as long as REFRESH_SECONDS, and by `parts.at` for 7 days.
+        spare = (BUCKET_DAYS - RESTORABLE_DAYS) * 86400
+        self.assertLess(m.REFRESH_SECONDS, spare)
+        self.assertLessEqual(7 * 86400 + m.LATE_SECONDS + 12 * 3600, spare)
+
+    def test_the_changes_of_each_minute_go_once_when_they_are_finished(self):
+        up = self.uploader()
+        self.put("pieces/.29448000.1.9f2c.pack.tmp")
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.cloud.puts, 0)
+        self.put("pieces/29448000.1.9f2c.pack", b"one")
+        self.assertIsNone(self.run_pass(up))
+        self.put("pieces/29448001.1.03ab.pack", b"two")
+        self.assertIsNone(self.run_pass(up))
+        self.assertIsNone(self.run_pass())
+        names = ["pieces/29448000.1.9f2c.pack", "pieces/29448001.1.03ab.pack"]
+        self.assertEqual((self.cloud.puts, self.paths()), (2, names))
+        done = json.loads((self.home / "state.json").read_text())["done"]
+        self.assertEqual(sorted(done), names)
+
+    def test_a_full_copy_waits_for_its_manifest_but_not_for_its_proof(self):
+        copy = "app/00000000000000004211.7.9f2c03ab.snap"
+        up = self.uploader()
+        self.put(copy)
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.cloud.puts, 0)
+        self.put(f"{copy}.manifest")
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.paths(), [copy, f"{copy}.manifest"])
+        self.put(f"{copy}.proof")
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.paths(), [copy, f"{copy}.manifest", f"{copy}.proof"])
+        self.assertEqual((self.cloud.puts, sorted(up.state.done)), (2, self.paths()))
+
+    def test_a_full_copy_replaced_after_a_week_is_sent_only_once(self):
+        up = self.uploader()
+        self.put("app/1.7.a.snap")
+        self.put("app/1.7.a.snap.manifest")
+        self.assertIsNone(self.run_pass(up))
+        for entry in up.state.done.values():
+            entry[2] -= 8 * 86400
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual(self.cloud.puts, 1)
 
     def test_a_snapshot_waits_when_its_manifest_cannot_be_read(self):
         self.put("app/1.snap")
@@ -410,8 +456,8 @@ class WhatLeaves(Case):
         up = self.uploader()
         self.run_pass(up)
         (self.root / "app/1.snap").unlink()
-        week = time.time() + m.REFRESH_SECONDS
-        with mock.patch.object(m.time, "time", lambda: week), mock.patch.object(m.time, "time_ns", lambda: int(week * 10**9)):
+        later = time.time() + REFRESH
+        with mock.patch.object(m.time, "time", lambda: later), mock.patch.object(m.time, "time_ns", lambda: int(later * 10**9)):
             self.assertIsNone(self.run_pass(up))
         self.assertEqual(self.cloud.puts, 2)
         self.assertEqual(list(up.state.done), ["app/1.snap.manifest"])
@@ -981,7 +1027,7 @@ class ManyFiles(Case):
         self.assertEqual(rounds, 2)
         self.assertEqual(self.paths(), [f"file{n:02}" for n in range(12)])
 
-    def test_the_weekly_copy_goes_on_while_new_ones_wait(self):
+    def test_the_repeated_copy_goes_on_while_new_ones_wait(self):
         self.limit("MAX_DONE", 3)
         for path in ("a", "b"):
             self.put(path)
@@ -990,15 +1036,15 @@ class ManyFiles(Case):
         for n in range(4):
             self.put(f"new{n}.snap", age=5000)
             self.put(f"new{n}.snap.manifest", age=5000)
-        up.state.done["a"][2] -= WEEK
+        up.state.done["a"][2] -= REFRESH
         self.assertIsNone(self.run_pass(up))
         self.assertEqual(self.paths(), ["a", "a", "b"])
 
-    def test_a_file_core_removes_when_its_weekly_copy_is_due_is_no_error(self):
+    def test_a_file_core_removes_when_its_repeated_copy_is_due_is_no_error(self):
         self.put("a")
         up = self.uploader()
         self.run_pass(up)
-        up.state.done["a"][2] -= WEEK
+        up.state.done["a"][2] -= REFRESH
         self.cloud.fail["uploads"] = 503
         self.assertEqual(self.run_pass(up), "mdma-refused")
         (self.root / "a").unlink()
