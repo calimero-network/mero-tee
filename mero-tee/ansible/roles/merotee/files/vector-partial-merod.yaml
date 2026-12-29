@@ -27,6 +27,9 @@ sources:
     # `calimero-tls-cert-custom.service` does the same for custom domains and
     # logs every chain it refuses or removes.
     #
+    # `calimero-backup-upload.service` says why sealed backups are not leaving
+    # the machine: counts and fixed error codes, never a file's name.
+    #
     # `vector.service` and `vmagent.service` collect themselves. That is less
     # circular than it sounds: a shipper that fails at startup leaves nothing
     # behind, but one that starts and then degrades -- a rejected write, a full
@@ -36,6 +39,7 @@ sources:
     include_units:
       [
         "calimero-init.service",
+        "calimero-backup-upload.service",
         "calimero-tls-cert.service",
         "calimero-tls-cert-custom.service",
         "merod.service",

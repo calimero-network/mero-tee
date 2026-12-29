@@ -1,0 +1,48 @@
+[Unit]
+Description=Copy merod's sealed backups off the machine
+# calimero-init mounts the disks and writes the env file; without it, nothing to do.
+Requires=calimero-init.service
+After=calimero-init.service network-online.target
+Wants=network-online.target
+ConditionPathExists=/run/calimero/backup-upload.env
+
+[Service]
+EnvironmentFile=/run/calimero/backup-upload.env
+Environment=BACKUP_DIR=/run/calimero/backup
+Environment=STATE_FILE=/mnt/data/backup-upload/state.json
+Environment=NODE_KEY_FILE=%d/node-key
+LoadCredential=node-key:/mnt/data/tls/key.pem
+ExecStart=/usr/bin/python3 -I /usr/local/lib/calimero/backup-upload.py
+Restart=always
+RestartSec=30
+# merod comes first: the uploader only gets what is left over. It limits its
+# own disk and network use (BYTES_PER_SECOND).
+Nice=10
+CPUWeight=20
+IOWeight=20
+MemoryMax=512M
+# Its own user, with one privilege: reading root's files, as merod's backups are.
+User=calimero-backup
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+# So its root is an empty folder with only what it needs: programs, name lookup,
+# the backups read-only and its own state. calimero-init makes the folder and
+# binds the backup disk where this unit can name it.
+RootDirectory=/run/calimero/uploader-root
+MountAPIVFS=yes
+BindReadOnlyPaths=/usr /bin /lib -/lib64 /etc/ssl /etc/resolv.conf /etc/hosts /etc/nsswitch.conf
+BindReadOnlyPaths=/run/calimero/backup
+BindPaths=/mnt/data/backup-upload
+ProtectSystem=strict
+ReadWritePaths=/mnt/data/backup-upload
+ProtectProc=invisible
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+# That privilege also opens any file of a mounted disk by its handle, past the root folder.
+SystemCallFilter=~open_by_handle_at
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LimitCORE=0
