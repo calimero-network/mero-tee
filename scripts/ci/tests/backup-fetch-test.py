@@ -50,6 +50,8 @@ class Cloud:
         self.fail = {}  # {step: status}, a step being a route or "get"
         self.host = f"https://{m.BUCKET_HOST}"
         self.before_get = lambda path: None
+        self.bad = {}  # {path: status}
+        self.given, self.is_old = 0, lambda link, asked: False  # links given, and whether one is too old by now
         self.cut = ()  # "tar" or "list": the connection ends before the last byte of such an answer
         cloud = self
 
@@ -81,20 +83,26 @@ class Cloud:
                 assert (said["request"], said["what"]) == (cloud.request["id"], cloud.request["what"])
                 assert 1 <= len(said["tars"]) <= 40
                 cloud.links += 1
-                tars = [
-                    {"tar": n, "sha256": cloud.tars[n][0], "size": cloud.tars[n][1], "url": cloud.host + cloud.tars[n][2],
-                     "node": cloud.tars[n][3]}
-                    for n in said["tars"]
-                ]
+                tars = []
+                for n in said["tars"]:
+                    sha256, size, path, node = cloud.tars[n]
+                    cloud.given += 1
+                    url = f"{cloud.host}{path}?link={cloud.given}&asked={len(said['tars'])}"
+                    tars.append({"tar": n, "sha256": sha256, "size": size, "url": url, "node": node})
                 return self.answer(200, json.dumps({"tars": tars}).encode())
 
             def do_GET(self):
                 part = self.headers["Range"]
-                cloud.reads.append((self.path, part))
-                cloud.before_get(self.path)
+                path, _, query = self.path.partition("?")
+                cloud.reads.append((path, part))
+                if query and (status := cloud.is_old(*(int(one.split("=")[1]) for one in query.split("&")))):
+                    return self.answer(status)
+                cloud.before_get(path)
+                if path in cloud.bad:
+                    return self.answer(cloud.bad[path])
                 if "get" in cloud.fail:
                     return self.answer(cloud.fail["get"], headers=[("Location", "/elsewhere")])
-                body = cloud.objects.get(self.path)
+                body = cloud.objects.get(path)
                 if body is None:
                     return self.answer(404)
                 if part is None:
@@ -127,6 +135,18 @@ def tar_of(files):
             os.utime(file, (minute * 60, minute * 60))
             batch[path] = [len(content), minute * 60 * 10**9]
         return b"".join(m.tar_stream(folder, batch))
+
+
+def raw(files, **more):
+    """A tar of {path: content} by this machine's `tarfile`, with these fields in each header."""
+    out = b""
+    for path, content in files.items():
+        info = tarfile.TarInfo(path)
+        info.size, info.mtime = len(content), (MINUTE - 5) * 60
+        for field, value in more.items():
+            setattr(info, field, value)
+        out += info.tobuf(tarfile.PAX_FORMAT) + content + bytes(-len(content) % 512)
+    return out + bytes(1024)
 
 
 def copy(index, minute, app=APP, proof=True):
@@ -499,6 +519,37 @@ class BadTars(Case):
         body = info.tobuf(tarfile.PAX_FORMAT) + bytes(1024)
         self.skipped("tar-damaged", lambda: (self.cloud.tars.pop(), self.cloud.hold(body)))
 
+    def test_headers_the_uploader_never_writes(self):
+        name = next(iter(pack(MINUTE)))
+        extended = tarfile.TarInfo._create_pax_generic_header
+        twice = extended({"path": name}, tarfile.XHDTYPE, "utf-8")
+        whole = raw({name: b"x"})
+        bodies = {
+            "another key": raw({name: b"x"}, pax_headers={"comment": "x"}),
+            "a long one": raw({f"{name}/{'a' * 2000}": b"x"}),
+            "one after another": twice + twice + whole,
+            "for all files": extended({"path": name}, tarfile.XGLTYPE, "utf-8") + whole,
+            "of no file": whole[:-1024] + twice + bytes(1024),
+            "a number that is none": raw({name: b"x"}, pax_headers={"size": "1e1"}),
+            **{f"time {time}": raw({name: b"x"}, pax_headers={"mtime": time}) for time in ("-inf", "nan", "1e400", "-1")},
+            "a size below nothing": raw({name: b""}, pax_headers={"size": "-512"}),  # back to its own header
+        }
+        for time_ in (2**62, -5):  # in the header's own field, as other programs write them
+            info = tarfile.TarInfo(name)
+            info.size, info.mtime = 1, time_
+            bodies[f"time field {time_}"] = info.tobuf(tarfile.GNU_FORMAT) + b"x" + bytes(511 + 1024)
+        for what, body in bodies.items():
+            with self.subTest(what):
+                self.skipped("tar-damaged", lambda body=body: (self.cloud.tars.pop(), self.cloud.hold(body)))
+
+    def test_a_file_larger_than_its_own_header_can_say(self):
+        info = tarfile.TarInfo("large")
+        info.size = 9 * 2**30
+        header = info.tobuf(tarfile.PAX_FORMAT)
+        size = len(header) + info.size + 1024
+        read = lambda at, count: (header + bytes(count))[at : at + count] if at < len(header) else bytes(count)
+        self.assertEqual(list(m.members(read, size)), [("large", len(header), info.size, 0)])
+
     def test_a_size_below_nothing(self):
         info = tarfile.TarInfo(next(iter(pack(MINUTE))))
         info.pax_headers = {"size": "-1536"}  # back to its own header
@@ -655,6 +706,201 @@ class EachNode(Case):
         self.assertEqual(self.last("skipped"), ([{"node": 2, "error": "no-room", "tars": 2}],))
 
 
+    def test_names_no_disk_takes(self):
+        numbers = ("5" * 220, "\N{ARABIC-INDIC DIGIT FIVE}" * 100, "\N{ARABIC-INDIC DIGIT FIVE}")
+        names = [f"{APP}/{32:020}.{number}.32-{32:032x}.snap" for number in numbers]
+        self.small()
+        for name in names:
+            self.cloud.hold(raw({name + end: b"false" for end in ("", ".manifest")}), node=2)
+        self.cloud.hold(raw({f"pieces/{MINUTE}.{'0' * 230}2.{1:016x}.pack": b"false"}), node=2)
+        self.ask()
+        self.fetcher().run_pass()
+        self.assertEqual(self.last("step", "error"), ("done", None))
+        self.assert_there(*self.files)
+
+    def test_a_time_that_is_none(self):
+        name = next(iter(copy(32, 1)))
+        self.small()
+        for number, time_ in enumerate(("-inf", "nan")):
+            self.cloud.hold(raw({name + end: b"false" for end in ("", ".manifest")}, pax_headers={"mtime": time_}), node=2 + number)
+        self.ask()
+        self.fetcher().run_pass()
+        self.assert_there(*self.files)
+        self.assertEqual([(one["node"], one["error"]) for one in self.last("skipped")[0]], [(2, "tar-damaged"), (3, "tar-damaged")])
+
+    def test_packs_go_with_their_own_node_s_copies(self):
+        """An old copy brings no more of the others' packs, but for a node without a copy."""
+        old = MINUTE - 100_000
+        self.small()
+        self.cloud.hold(tar_of(pack(old)))
+        self.cloud.hold(tar_of({**copy(8, old), **pack(old, 2)}), node=2)
+        self.cloud.hold(tar_of(pack(old, 3)), node=3)
+        self.ask()
+        self.fetcher().run_pass()
+        self.assert_there(*self.files, of={2: [copy(8, old), pack(old, 2)], 3: [pack(old, 3)]})
+
+    def busy(self, of_list):
+        """Node 2's tars, which come first, give nothing until all of node 1's were read."""
+        for n in range(3 * m.AT_ONCE):
+            self.cloud.hold(tar_of(pack(MINUTE - n, 2)), node=2)
+        self.files = [copy(16, MINUTE - 9), *(pack(MINUTE - n) for n in range(5))]
+        first = len(self.cloud.tars)
+        for files in self.files:
+            self.cloud.hold(tar_of(files))
+        self.ask()
+        left, over, waited = {tar[2] for tar in self.cloud.tars[first:]}, threading.Event(), []
+
+        def before(path):
+            if (self.cloud.reads[-1][1] is not None) != of_list:
+                return
+            if path in left:
+                left.discard(path)
+                if not left:
+                    over.set()
+            elif not over.wait(3):
+                waited.append(path)
+
+        self.cloud.before_get = before
+        with mock.patch.object(m, "MAX_LINKS", 4):  # the first of them all lead to node 2's
+            self.fetcher().run_pass()
+        self.assertEqual((self.last("step"), waited), (("done",), []))
+
+    def test_the_lists_of_one_node_hold_up_no_other(self):
+        self.busy(of_list=True)
+
+    def test_the_tars_of_one_node_hold_up_no_other(self):
+        self.busy(of_list=False)
+
+    def test_bytes_read_in_vain_count(self):
+        for n in range(10):
+            large = {path: (content * 20, at) for path, (content, at) in copy(100 + n, MINUTE - 100 + n).items()}
+            self.cloud.hold(tar_of(large), node=2, sha256="0" * 64)
+        with mock.patch.object(m, "MAX_SPARE", 50_000):
+            self.with_false()
+        self.assert_there(*self.files)
+        self.assertEqual(sum(part is None for _, part in self.cloud.reads), 2 + m.COPIES)
+
+    def test_lists_that_take_many_reads(self):
+        wide = {f"x/{n}": (b"x" * 70_000, 1) for n in range(6)}  # each header lies beyond what is read at once
+        for n in range(20):
+            self.cloud.hold(tar_of({**wide, **pack(MINUTE - n, 2)}), node=2)
+        with mock.patch.object(m, "MAX_READS", 10, create=True):
+            self.with_false()
+        self.assert_there(*self.files)
+        self.assertEqual(self.last("skipped"), ([{"node": 2, "error": "too-much-to-read", "tars": 20}],))
+        self.assertLess(len(self.cloud.reads), 8 * 7 + 20)  # not the 140 of all of them
+
+    def test_tars_that_hold_little_of_what_is_wanted(self):
+        for n in range(3):
+            self.cloud.hold(tar_of({"x/other": (b"x" * 100_000, 1), **pack(MINUTE - n, 2)}), node=2)
+        for limit, comes in ((400_000, True), (200_000, False)):
+            with self.subTest(limit), mock.patch.object(m, "MAX_SPARE", limit, create=True):
+                self.cloud.reads = []
+                self.with_false()
+                self.assert_there(*self.files, of={2: [pack(MINUTE - n, 2) for n in range(3)] if comes else []})
+                self.assertEqual(self.last("skipped"), ([] if comes else [{"node": 2, "error": "too-much-to-read", "tars": 3}],))
+                self.assertEqual(sum(part is None for _, part in self.cloud.reads), 2 + 3 * comes)
+                self.cloud.request, self.cloud.tars = None, self.cloud.tars[:3]
+                self.fetcher().run_pass()
+
+
+class Links(Case):
+    def test_one_that_is_too_old_is_asked_for_again(self):
+        for status in (400, 403):
+            with self.subTest(status):
+                self.cloud.tars = []
+                self.small()
+                self.ask(f"r-{status}")
+                self.cloud.is_old = lambda link, asked, status=status: asked > 1 and status
+                self.fetcher().run_pass()
+                self.assertEqual(self.last("step", "error", "skipped"), ("done", None, []))
+                self.assert_there(*self.files, id=f"r-{status}")
+
+    def test_one_is_asked_for_again_before_it_is_too_old(self):
+        self.small()
+        old = []
+        self.cloud.is_old = lambda link, asked: old.append(asked > 1)
+        with mock.patch.object(m, "LINK_SECONDS", -1, create=True):
+            self.fetcher().run_pass()
+        self.assertEqual((self.last("step"), any(old), len(old)), (("done",), False, 4))
+
+    def test_the_next_ones_are_asked_for_with_it(self):
+        self.files = [copy(16, MINUTE - 9)] + [pack(MINUTE - n) for n in range(59)]
+        for files in self.files:
+            self.cloud.hold(tar_of(files))
+        self.ask()
+        self.cloud.before_get = lambda path: time.sleep(0.01)
+        with mock.patch.object(m, "AT_ONCE", 1), mock.patch.object(m, "LINK_SECONDS", 0.3):
+            self.fetcher().run_pass()
+        self.assert_there(*self.files)
+        self.assertLess(self.cloud.links, 30)
+
+    def test_an_outage_is_not_met_with_every_tar(self):
+        for n in range(100):
+            self.cloud.hold(tar_of(pack(MINUTE - n)))
+        self.ask()
+        self.cloud.fail = {"get": 503}
+        self.fetcher().run_pass()
+        self.assertEqual(self.last("error"), ("bucket-refused",))
+        self.assertLess(len(self.cloud.reads), 3 * m.AT_ONCE)
+
+    def test_a_tar_that_became_another_node_s(self):
+        self.small()
+        real = m.Fetcher.fetch
+
+        def fetch(fetcher):
+            self.cloud.tars[1] = (*self.cloud.tars[1][:3], 2)
+            return real(fetcher)
+
+        with mock.patch.object(m.Fetcher, "fetch", fetch):
+            self.fetcher().run_pass()
+        self.assertEqual(self.last("error"), ("mdma-refused",))
+
+    def test_another_tar_by_the_same_number_is_refused(self):
+        self.small()
+        self.cloud.is_old = lambda link, asked: asked > 1 and (self.cloud.tars.reverse() or 403)
+        with mock.patch.object(m, "AT_ONCE", 1):
+            self.fetcher().run_pass()
+        self.assertEqual(self.last("error"), ("mdma-refused",))
+
+    def test_one_read_that_fails_ends_no_other(self):
+        self.files = [copy(16, MINUTE - 9)] + [pack(MINUTE - n) for n in range(20)]
+        for files in self.files:
+            self.cloud.hold(tar_of(files))
+        self.ask()
+        fetcher, bad = self.fetcher(), self.cloud.tars[3][2]
+        self.cloud.before_get = lambda path: self.cloud.reads[-1][1] is None and path != bad and time.sleep(0.05)
+        self.cloud.bad = {bad: 503}
+        fetcher.run_pass()
+        self.assertEqual(self.last("error", "tarsRead"), ("bucket-refused", 20))
+        real = m.Fetcher.choose
+        with mock.patch.object(m.Fetcher, "choose", lambda self_: (real(self_), self.cloud.bad.update({bad: 503}))):
+            self.cloud.bad = {}
+            fetcher.run_pass()
+        self.assertEqual(self.last("error"), ("bucket-refused",))
+        self.assertEqual({path for path in self.there() if not path.startswith(m.UNFINISHED)}, below(1, *self.files).keys() - pack(MINUTE - 2).keys())
+        self.cloud.bad, self.cloud.reads = {}, []
+        fetcher.run_pass()
+        self.assertEqual((self.last("step"), self.cloud.reads), (("done",), [(bad, None)]))
+        self.assert_there(*self.files)
+
+    def test_an_mdma_that_fails_ends_no_read(self):
+        self.small()
+        real, pages = m.Mdma.fetch_links, []
+
+        def fetch_links(mdma, asked, numbers):
+            pages.append(numbers)
+            if len(pages) == 4:
+                raise m.Failed("mdma-unreachable")
+            return real(mdma, asked, numbers)
+
+        self.cloud.before_get = lambda path: self.cloud.reads[-1][1] is None and time.sleep(0.3)
+        with mock.patch.object(m, "MAX_LINKS", 1), mock.patch.object(m.Mdma, "fetch_links", fetch_links):
+            self.fetcher().run_pass()
+        self.assertEqual(self.last("error"), ("mdma-unreachable",))
+        self.assertEqual({path for path in self.there() if not path.startswith(m.UNFINISHED)}, below(1, self.files[0]).keys())
+
+
 class Room(Case):
     def test_what_is_there_already_needs_no_room(self):
         self.small()
@@ -678,17 +924,38 @@ class Room(Case):
         self.assertNotIn(None, [part for _, part in self.cloud.reads])
         self.assert_nothing()
 
-    def test_room_that_goes_while_it_fetches_ends_it(self):
-        self.small()
-        free = iter([3000, 3000, 3000])
-        with (
-            mock.patch.object(m, "AT_ONCE", 1),
-            mock.patch.object(m, "FETCH_FREE_PERCENT", 25),
-            mock.patch.object(m.os, "statvfs", lambda _: self.disk(next(free, 2500))(_)),
-        ):
-            self.fetcher().run_pass()
-        self.assertEqual(self.last("error"), ("no-room",))
-        self.assert_nothing()
+    def test_room_that_goes_while_it_fetches(self):
+        """The node that needs most is left out then, with what came of it, and the other one's files come back."""
+        large = {path: (content * 100, at) for path, (content, at) in copy(32, MINUTE - 1).items()}
+        needs = [sum(m.on_blocks(len(content)) for content, _ in files.values()) // m.DISK_BLOCK for files in (large, pack(MINUTE, 2))]
+        for left, is_there in ((4 + sum(needs), True), (4 + needs[1], False), (0, None)):
+            with self.subTest(left):
+                self.cloud.tars, self.cloud.reads = [], []
+                self.cloud.hold(tar_of(pack(MINUTE, 2)), node=2)
+                self.small()
+                self.cloud.hold(tar_of(large), node=2)
+                self.ask(f"r-{left}")
+                whole = 4 + sum(needs)
+
+                def disk(_, left=left, whole=whole):
+                    """Something else takes room once the first tar is there."""
+                    here = sum(m.on_blocks(f.stat().st_size) for f in self.back.rglob("*") if f.is_file()) // 4096
+                    now = left if any(part is None for _, part in self.cloud.reads) else whole
+                    return self.disk(free=2500 + max(0, now - here))(_)
+
+                with (
+                    mock.patch.object(m, "AT_ONCE", 1),
+                    mock.patch.object(m, "FETCH_FREE_PERCENT", 25),
+                    mock.patch.object(m.os, "statvfs", disk),
+                ):
+                    self.fetcher().run_pass()
+                if is_there is None:
+                    self.assertEqual(self.last("step", "error"), (None, "no-room"))
+                    self.assert_nothing()
+                    continue
+                self.assertEqual(self.last("step"), ("done",))
+                self.assert_there(*self.files, id=f"r-{left}", of={2: [large, pack(MINUTE, 2)] if is_there else []})
+                self.assertEqual([one["error"] for one in self.last("skipped")[0]], [] if is_there else ["no-room"])
 
     def test_too_many_files(self):
         self.small()
@@ -793,10 +1060,12 @@ class Interrupted(Case):
         fetcher = self.fetcher()
         self.cloud.before_get = lambda path: path == "/bucket/50.tar" and self.cloud.fail.update(get=503)
         fetcher.run_pass()
-        self.assertEqual(self.last("step", "error", "tarsRead", "files"), (None, "bucket-refused", 40, None))
+        self.assertEqual(self.last("step", "error", "files"), (None, "bucket-refused", None))
+        read, = self.last("tarsRead")
+        self.assertGreater(read, 50 - 2 * m.AT_ONCE)
         self.cloud.fail, self.cloud.reads, self.cloud.before_get = {}, [], lambda path: None
         fetcher.run_pass()
-        self.assertEqual(sum(part is not None for _, part in self.cloud.reads), 21)
+        self.assertEqual(sum(part is not None for _, part in self.cloud.reads), 61 - read)
         self.assert_there(*self.files)
 
     def test_an_unexpected_error_names_no_file(self):
@@ -841,9 +1110,14 @@ class Removal(Case):
     def test_it_ends_at_once_when_mdma_takes_it_back_meanwhile(self):
         self.small()
         fetcher = self.fetcher()
-        self.cloud.before_get = lambda path: self.cloud.reads[-1][1] is None and setattr(self.cloud, "request", None)
         began = time.monotonic()
-        with mock.patch.object(m, "PASS_SECONDS", 0), mock.patch.object(m, "BYTES_PER_SECOND", 10):
+        with mock.patch.object(m, "PASS_SECONDS", 0), mock.patch.object(m, "BYTES_PER_SECOND", m.BYTES_PER_SECOND):
+
+            def taken_back(_):
+                if self.cloud.reads[-1][1] is None:
+                    self.cloud.request, m.BYTES_PER_SECOND = None, 10
+
+            self.cloud.before_get = taken_back
             fetcher.run_pass()
         self.assertLess(time.monotonic() - began, 20)
         self.assertFalse((self.back / "r-1/state.json").exists())

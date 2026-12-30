@@ -18,7 +18,7 @@ RestartSec=30
 Nice=10
 CPUWeight=20
 IOWeight=20
-# About 100 MB for each node whose uploads list as many files as it takes of one.
+# Up to 200 MB for each node whose uploads list as many files as it takes of one.
 MemoryMax=1G
 # Its own user, with one privilege: reading root's files, to see which of the wanted are there.
 User=calimero-backup-fetch

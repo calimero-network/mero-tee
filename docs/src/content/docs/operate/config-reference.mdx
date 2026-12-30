@@ -381,16 +381,19 @@ To restore an app to a minute the node's own disk no longer covers, `calimero-ba
 It is the same program, started with `fetch`, and runs wherever the uploader does.
 
 1. Once a minute it asks mdma, in a request signed like the uploader's, whether something is to come back.
-   mdma names a request, an app, a minute and how many tars there are, and gives short-lived links to read them.
+   mdma names a request, an app, a minute and how many tars there are, and gives short-lived links to read them; one that is too old is asked for again.
    An mdma that does not know the question changes nothing.
 2. It first reads only the tars' lists of contents.
-   Of the app it takes each node's newest two full copies from before the end of the minute, and the packs of `pieces/` from a day before the oldest of these to a day after the minute.
+   Of the app it takes each node's newest two full copies from before the end of the minute, and that node's packs of `pieces/` from a day before the older of the two to a day after the minute; of a node without a copy, those from a day before the oldest copy of any node.
    Asked for the bytes of the app's files, it takes those of `{app}/segments/` that the node's own backup disk lacks.
    It never takes `cluster-key/`, `code/`, `system/`, `session-*` or `tenant-*`.
 3. One node's files do not affect another's.
    mdma says which node uploaded each tar; a pack counts only from the node in its name, and the copies of each node are chosen and stored by themselves.
-   A tar that is missing, of another size, not whole, not the one with that SHA-256, or holds anything but plain files is left out.
-   So are all files of a node that has over 200,000 of them, or that needs more than its share of the room: 25% of the backup disk stays free.
+   The nodes' tars are read in turn.
+   A tar that is missing, of another size, not whole, not the one with that SHA-256, or not as the uploader makes them is left out.
+   So are all files of a node that has over 200,000 of them, or of which over 512 GiB would be read beside what is wanted, or that needs more than its share of the room: 25% of the backup disk stays free.
+   Known limit: the node that needs least room is served first, so where the disk is too small for all, what is left out may be what the restore needs.
+   mdma then shows `no-room` for that node; a larger backup disk helps.
    mdma is told how many tars of which node were left out, and why.
    Only when nothing is left does it stop, and remove what it has.
 4. The files go to `/backup/.brought-back/{request}/`: packs to `pieces/`, and what belongs to an app to `{node}/{app}/`.
