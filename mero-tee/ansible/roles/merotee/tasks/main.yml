@@ -288,6 +288,9 @@
         # Plain-HTTP /metrics for vmagent, on loopback only. It asks for no
         # credential, so it must never be on a public address.
         Environment=MEROD_METRICS_LISTEN=127.0.0.1:9464
+        # Apps' records are read from the data disk through a cache of a quarter of the
+        # memory. A store once opened so is refused by a merod before 1.0.0-rc.50.
+        Environment=MEROD_RECORDS_ON_DISK=true
         ExecStart=/usr/local/bin/merod --home /mnt/data/merod --node default run
         Restart=always
         # The open-files limit merod starts with.
