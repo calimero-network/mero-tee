@@ -120,7 +120,9 @@ DISK_BLOCK = 4096
 UNANSWERED_SECONDS = 3 * 86400
 MAX_LINKS = 40  # in one answer of MAX_ANSWER_BYTES
 MAX_TARS = 1_000_000
-MAX_WANTED = 200_000  # files: their names are kept in memory
+MAX_WANTED = 200_000  # files of one node: their names are kept in memory
+MAX_LIES = 20  # tars of one node that were read whole and are not what was said: then nothing of it is taken
+MAX_SKIPPED = 500  # told of at most, each a node and an error: they fit in one answer's size
 AT_ONCE = 8  # requests to the bucket
 COPIES = 2  # the newest one may have no proof
 DAY_MINUTES = 1440
@@ -130,7 +132,7 @@ APP = re.compile(r"(?!(?:system|pieces|code|cluster-key)$|session-|tenant-)[A-Za
 SHA256 = re.compile(r"[0-9a-f]{64}")
 # As merod names a full copy; a whole state, which nothing is built from, has another name.
 COPY = re.compile(r"\d{20}\.\d+\.\d+-[0-9a-f]{32}\.snap")
-PACK = re.compile(r"(\d{1,12})\.\d+\.[0-9a-f]{16}\.pack")
+PACK = re.compile(r"(\d{1,12})\.(\d+)\.[0-9a-f]{16}\.pack")
 PROOF = ".proof"
 
 
@@ -152,6 +154,10 @@ class RouteUnknown(Failed):
 
 class Stopped(Failed):
     """What mdma asked for cannot be brought back. Trying again would not help."""
+
+
+class BadTar(Failed):
+    """A tar that gives nothing. The others still do."""
 
 
 class NotNamed(Exception):
@@ -439,13 +445,16 @@ class Mdma:
         return asked
 
     def fetch_links(self, asked, numbers):
-        """[(number, sha256, size, url)] of the tars `numbers`, to read each."""
+        """[(number, node, sha256, size, url)] of the tars `numbers`, to read each. `node` uploaded it."""
         fields = {"request": asked["id"], "what": asked["what"], "tars": numbers}
         answer = self._post("fetch-links", "fetch-links", fields)
         try:
-            links = [(tar["tar"], tar["sha256"], tar["size"], in_bucket(tar["url"])) for tar in answer["tars"]]
+            links = [
+                (tar["tar"], tar["node"], tar["sha256"], tar["size"], in_bucket(tar["url"])) for tar in answer["tars"]
+            ]
             good = [link[0] for link in links] == numbers and all(
-                SHA256.fullmatch(sha256) and type(size) is int and size > 0 for _, sha256, size, _ in links
+                type(node) is int and 0 <= node < 2**64 and SHA256.fullmatch(sha256) and type(size) is int and size > 0
+                for _, node, sha256, size, _ in links
             )
         except (AttributeError, KeyError, TypeError, ValueError) as error:
             raise Failed("mdma-refused") from error
@@ -1092,9 +1101,9 @@ def on_disk():
 def check_answer(answer, status, header, value):
     """That the bucket gives a tar, or the part of it asked for."""
     if answer.status in (403, 404):  # 403 too for a missing one, to an account that may not list
-        raise Stopped("tar-missing")
+        raise BadTar("tar-missing")
     if answer.status == 416 or (answer.status == status and answer.headers.get(header) != value):
-        raise Stopped("tar-wrong-size")
+        raise BadTar("tar-wrong-size")
     if answer.status != status:
         log(f"the bucket answered {answer.status}")
         raise Failed("bucket-refused")
@@ -1134,19 +1143,22 @@ class RemoteTar(io.RawIOBase):
 
 def contents(url, size):
     """(path, offset, size, mtime) of each file in a tar of the bucket, which must be whole and as `tar_pieces` makes it."""
-    end = 0
+    end = count = 0
     try:
         with tarfile.open(fileobj=RemoteTar(url, size), mode="r:") as tar:
             for member in tar:
-                if member.type != tarfile.REGTYPE or member.issparse():
-                    raise Stopped("tar-damaged")
+                count += 1
+                if member.type != tarfile.REGTYPE or member.issparse() or count > BATCH_FILES:
+                    raise BadTar("tar-damaged")
                 yield member.name, member.offset_data, member.size, member.mtime
                 end = member.offset_data + member.size + -member.size % tarfile.BLOCKSIZE
-    except (tarfile.TarError, ValueError, ArithmeticError) as error:
-        raise Stopped("tar-damaged") from error
+    except Failed:
+        raise
+    except Exception as error:  # noqa: BLE001 - whatever a made-up header does to `tarfile`, only this tar is bad
+        raise BadTar("tar-damaged") from error
     # `tarfile` takes a damaged header for the end.
     if end + 2 * tarfile.BLOCKSIZE != size:
-        raise Stopped("tar-damaged")
+        raise BadTar("tar-damaged")
 
 
 def size_at(root, path):
@@ -1159,51 +1171,105 @@ def size_at(root, path):
     return info.st_size if stat.S_ISREG(info.st_mode) else None
 
 
+def place(node, path):
+    """Where a file that `node` uploaded goes in a request's folder. A pack's name says its node."""
+    return path if path.startswith("pieces/") else f"{node}/{path}"
+
+
 class Wanted:
-    """Which files of the tars are wanted, and where they are: {path: (tar, sha256, offset, size, mtime)}."""
+    """Which files of the tars are wanted, and where they are: {(node, path): (tar, sha256, offset, size, mtime)}.
+
+    Any node may upload anything under any name, so each node's files are chosen and counted by themselves.
+    """
 
     def __init__(self, asked):
         self.app, self.minute, self.what = asked["app"], asked["minute"], asked["what"]
-        self.found = {}
+        self.found, self.counts, self.lies = {}, {}, {}  # the last two: {node: how many}
+        self.left_out = {}  # {node: error}
+        self.skipped = {}  # {(node, error): tars}
 
-    def wants(self, path):
+    def wants(self, node, path):
         folder, _, name = path.rpartition("/")
         if self.what == FILES:
             return folder == f"{self.app}/{SEGMENTS}" and SHA256.fullmatch(name)
         if folder == "pieces":
             pack = PACK.fullmatch(name)
-            return pack and int(pack[1]) <= self.minute + DAY_MINUTES
+            return pack and pack[2] == str(node) and int(pack[1]) <= self.minute + DAY_MINUTES
         return folder == self.app and COPY.fullmatch(name.removesuffix(MANIFEST).removesuffix(PROOF))
 
-    def add(self, tar, sha256, files):
+    def skip(self, node, error, tar):
+        self.skipped.setdefault((node, error), set()).add(tar)
+
+    def add(self, tar, node, sha256, files):
         for path, offset, size, mtime in files:
-            if size and self.wants(path):
-                old = self.found.get(path)
-                if old is None or old[4] < mtime:  # only a proof is ever written again
-                    self.found[path] = (tar, sha256, offset, size, mtime)
-        if len(self.found) > MAX_WANTED:
-            raise Stopped("too-many-files")
+            if not size or not self.wants(node, path):
+                continue
+            if node in self.left_out:
+                self.skip(node, self.left_out[node], tar)
+                return
+            key = (node, sys.intern(path))  # the nodes have many of one name
+            old = self.found.get(key)
+            if old is None or old[4] < mtime:  # only a proof is ever written again
+                self.found[key] = (tar, sha256, offset, size, mtime)
+            if old is None:
+                self.counts[node] = self.counts.get(node, 0) + 1
+                if self.counts[node] > MAX_WANTED:
+                    self.leave_out(node, "too-many-files")
+
+    def leave_out(self, node, error):
+        """Take nothing of `node`."""
+        self.left_out[node] = error
+        for key in [key for key in self.found if key[0] == node]:
+            self.skip(node, error, self.found.pop(key)[0])
+
+    def drop(self, bad):
+        """Take nothing of the tars `bad`, {tar: (node, error)}: they were read, and gave nothing."""
+        for tar, (node, error) in bad.items():
+            self.skip(node, error, tar)
+            self.lies[node] = self.lies.get(node, 0) + 1
+        for key in [key for key, found in self.found.items() if found[0] in bad]:
+            del self.found[key]
+        for node, error in dict(bad.values()).items():
+            if self.lies[node] > MAX_LIES:
+                self.leave_out(node, error)
+
+    def told(self):
+        """What was skipped, as mdma is told."""
+        return [
+            {"node": node, "error": error, "tars": len(tars)} for (node, error), tars in sorted(self.skipped.items())
+        ][:MAX_SKIPPED]
+
+    def nothing(self, error):
+        """Nothing is left: for what was skipped, if anything was."""
+        most = max(self.skipped, key=lambda key: len(self.skipped[key]), default=(None, error))
+        return Stopped(most[1])
 
     def chosen(self):
         """Of what was found, what the state is built from."""
         if self.what == FILES:
+            if self.skipped and not self.found:
+                raise self.nothing(None)
             return self.found
-        before = (self.minute + 1) * 60
-        copies = sorted(
-            (found[4], path)
-            for path, found in self.found.items()
-            if path.endswith(SNAPSHOT) and path + MANIFEST in self.found and found[4] < before
-        )[-COPIES:]
+        before, copies = (self.minute + 1) * 60, {}
+        for (node, path), found in self.found.items():
+            if path.endswith(SNAPSHOT) and (node, path + MANIFEST) in self.found and found[4] < before:
+                copies.setdefault(node, []).append((found[4], path))
+        copies = [(at, node, path) for node, own in copies.items() for at, path in sorted(own)[-COPIES:]]
         if not copies:
-            raise Stopped("no-copy")
-        names = {path + end for _, path in copies for end in ("", MANIFEST, PROOF)}
+            raise self.nothing("no-copy")
+        names = {(node, path + end) for _, node, path in copies for end in ("", MANIFEST, PROOF)}
         # A copy is of a time before its file was written, by as long as that took.
-        first = copies[0][0] // 60 - DAY_MINUTES
+        first = min(copies)[0] // 60 - DAY_MINUTES
         return {
-            path: found
-            for path, found in self.found.items()
-            if path in names or (path.startswith("pieces/") and int(PACK.fullmatch(path[7:])[1]) >= first)
+            key: found
+            for key, found in self.found.items()
+            if key in names or (key[1].startswith("pieces/") and int(PACK.fullmatch(key[1][7:])[1]) >= first)
         }
+
+
+def on_blocks(size):
+    """What a file of `size` takes of the disk."""
+    return -(-size // DISK_BLOCK) * DISK_BLOCK
 
 
 class Fetcher:
@@ -1216,7 +1282,7 @@ class Fetcher:
     def begin(self, asked):
         """Work on `asked`, of which nothing is known yet."""
         self.asked, self.step, self.error, self.stopped = asked, None, None, False
-        self.wanted = asked and Wanted(asked)
+        self.wanted, self.skipped = asked and Wanted(asked), []
         self.chosen, self.tars_read, self.fetched = None, 0, 0
 
     def ask(self):
@@ -1233,6 +1299,7 @@ class Fetcher:
                 "bytes": None if self.chosen is None else sum(found[3] for found in self.chosen.values()),
                 "bytesFetched": self.fetched,
                 "diskFreePercent": free_percent(self.root),
+                "skipped": self.skipped,
             }
         )
         if asked:
@@ -1298,30 +1365,77 @@ class Fetcher:
                     one.cancel()
 
     def look(self):
-        """Read every tar's list of contents, from where a failure ended that, and choose."""
+        """Read every tar's list of contents, from where a failure ended that."""
         self.step, wanted = "listing", self.wanted
 
-        def listed(tar, sha256, size, url):
-            return tar, sha256, [file for file in contents(url, size) if wanted.wants(file[0])]
+        def listed(tar, node, sha256, size, url):
+            try:
+                return tar, node, sha256, [file for file in contents(url, size) if wanted.wants(node, file[0])], None
+            except BadTar as bad:
+                return tar, node, sha256, [], str(bad)
+
+        def take(tar, node, sha256, files, error):
+            if error:
+                wanted.skip(node, error, tar)
+            wanted.add(tar, node, sha256, files)
 
         for first in range(self.tars_read, self.asked["tars"], MAX_LINKS):
             numbers = list(range(first, min(first + MAX_LINKS, self.asked["tars"])))
-            self.each(self.mdma.fetch_links(self.asked, numbers), listed, wanted.add)
+            self.each(self.mdma.fetch_links(self.asked, numbers), listed, take)
             self.tars_read += len(numbers)
-        chosen = wanted.chosen()
-        if self.asked["what"] == FILES:
-            chosen = {path: found for path, found in chosen.items() if size_at(self.backup, path) != found[3]}
-        self.chosen = chosen
 
-    def check_room(self, files):
+    def choose(self):
+        """Choose of what was found, leaving out the nodes whose files do not fit."""
+        while True:
+            chosen = self.wanted.chosen()
+            if self.asked["what"] == FILES:
+                chosen = {key: found for key, found in chosen.items() if size_at(self.backup, key[1]) != found[3]}
+            self.chosen = chosen
+            too_large = self.too_large(chosen)
+            if not too_large:
+                break
+            for node in too_large:
+                self.wanted.leave_out(node, "no-room")
+        self.skipped = self.wanted.told()
+
+    def too_large(self, chosen):
+        """The nodes whose files do not fit. The one that needs least goes first, so none gets less than an even share."""
+        room, needs = self.room(), {}
+        for (node, path), (*_, size, _) in chosen.items():
+            needs[node] = needs.get(node, 0) + on_blocks(size)
+            if size_at(self.folder, place(node, path)) == size:
+                room += on_blocks(size)
+        out = []
+        for need, node in sorted((need, node) for node, need in needs.items()):
+            if need <= room:
+                room -= need
+            else:
+                out.append(node)
+        return out
+
+    def room(self):
+        """What may still be written to the disk."""
         with on_disk():
             disk = os.statvfs(self.root)
-        needed = sum(-(-size // DISK_BLOCK) * DISK_BLOCK for *_, size, _ in files)
-        if 100 * (disk.f_bavail * disk.f_frsize - needed) < FETCH_FREE_PERCENT * disk.f_blocks * disk.f_frsize:
+        return disk.f_bavail * disk.f_frsize - FETCH_FREE_PERCENT * disk.f_blocks * disk.f_frsize // 100
+
+    def check_room(self, files):
+        if sum(on_blocks(size) for *_, size, _ in files) > self.room():
             raise Stopped("no-room")
 
-    def bring(self, tar, sha256, size, url):
+    def bring(self, tar, node, sha256, size, url):
         """Read one tar to its end, as only that shows its checksum, and keep what is wanted of it."""
+        try:
+            return tar, node, self.keep(tar, sha256, size, url), None
+        except BadTar as bad:
+            with on_disk():
+                for number in range(len(self.by_tar[tar])):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(os.path.join(self.folder, UNFINISHED, f"{tar}-{number}"))
+            return tar, node, 0, str(bad)
+
+    def keep(self, tar, sha256, size, url):
+        """The bytes of the files that `tar` brought."""
         files = self.by_tar[tar]
         if any(found[1] != sha256 for _, found in files):
             raise Failed("mdma-refused")
@@ -1355,37 +1469,43 @@ class Fetcher:
             if out:
                 out.close()
         if waiting or digest.hexdigest() != sha256:
-            raise Stopped("tar-damaged")
+            raise BadTar("tar-damaged")
         with on_disk():
-            for number, (path, _) in enumerate(files):
-                folder, _, last = path.rpartition("/")
+            for number, (key, _) in enumerate(files):
+                folder, _, last = place(*key).rpartition("/")
                 os.makedirs(os.path.join(self.folder, folder), exist_ok=True)
                 fd = open_folder(self.folder, folder)
                 try:
                     os.replace(name.format(number), last, dst_dir_fd=fd)
                 finally:
                     os.close(fd)
-        return (sum(found[3] for _, found in files),)
+        return sum(found[3] for _, found in files)
 
     def fetch(self):
-        """Bring back what was chosen and is not there yet."""
+        """Bring back what was chosen and is not there yet. Whether a tar was bad, so that others may be chosen."""
         self.step, self.by_tar = "fetching", {}
-        for path, found in self.chosen.items():
-            if size_at(self.folder, path) != found[3]:
-                self.by_tar.setdefault(found[0], []).append((path, found))
+        for key, found in self.chosen.items():
+            if size_at(self.folder, place(*key)) != found[3]:
+                self.by_tar.setdefault(found[0], []).append((key, found))
         missing = [file for files in self.by_tar.values() for file in files]
         self.fetched = sum(f[3] for f in self.chosen.values()) - sum(found[3] for _, found in missing)
         self.check_room([found for _, found in missing])
         for files in self.by_tar.values():
             files.sort(key=lambda file: file[1][2])
 
-        def take(count):
+        bad = {}
+
+        def take(tar, node, count, error):
             self.fetched += count
+            if error:
+                bad[tar] = node, error
 
         numbers = sorted(self.by_tar)
         for first in range(0, len(numbers), MAX_LINKS):
             links = self.mdma.fetch_links(self.asked, numbers[first : first + MAX_LINKS])
             self.each(links, self.bring, take)
+        self.wanted.drop(bad)
+        return bool(bad)
 
     def finish(self):
         """Say on the disk that everything is there, once it is sure to stay."""
@@ -1393,11 +1513,11 @@ class Fetcher:
             unfinished, marker = os.path.join(self.folder, UNFINISHED), f"{self.asked['what']}.json"
             temporary = os.path.join(unfinished, marker)
             with open(temporary, "w", encoding="utf-8") as file:
-                json.dump(self.asked, file)
+                json.dump(self.asked | {"skipped": self.skipped}, file)
                 file.flush()
                 os.fsync(file.fileno())
             # Every folder's new names, before the one that vouches for them.
-            for folder in {path.rpartition("/")[0] for path in self.chosen}:
+            for folder in {place(*key).rpartition("/")[0] for key in self.chosen}:
                 self.sync(folder)
             os.replace(temporary, os.path.join(self.folder, marker))
             self.sync("")
@@ -1410,34 +1530,41 @@ class Fetcher:
         finally:
             os.close(fd)
 
-    def is_finished(self, what):
+    def finished(self, what):
+        """What the marker of `what` says, if it is one of this request."""
         try:
             with open_under(self.folder, f"{what}.json") as file:
                 said = json.loads(file.read(MAX_ANSWER_BYTES))
         except (OSError, ValueError, RecursionError):
-            return False
+            return None
         same = ("id", "app", "minute")
-        return isinstance(said, dict) and [said.get(k) for k in same] == [self.asked[k] for k in same]
+        return said if isinstance(said, dict) and [said.get(k) for k in same] == [self.asked[k] for k in same] else None
 
     def work(self):
         self.folder = os.path.join(self.root, self.asked["id"])
-        if self.is_finished(self.asked["what"]):
-            self.step = "done"
-            return
-        if self.asked["what"] == FILES and not self.is_finished(STATE):
+        if self.asked["what"] == FILES and not self.finished(STATE):
             raise Stopped("state-missing")
+        if said := self.finished(self.asked["what"]):
+            self.step, self.skipped = "done", said.get("skipped", [])
+            return
         with on_disk():
             shutil.rmtree(os.path.join(self.folder, UNFINISHED), ignore_errors=True)
             os.makedirs(os.path.join(self.folder, UNFINISHED))
         if self.chosen is None:
             self.look()
-        self.fetch()
+            self.choose()
+        while self.fetch():
+            self.choose()
         self.finish()
         self.step = "done"
         log(f"brought back {len(self.chosen)} files, {self.fetched} bytes")
+        for one in self.skipped:
+            log(f"{one['tars']} tars of node {one['node']} were left out: {one['error']}")
 
     def run_pass(self):
         """Ask mdma what it wants, do that, and tell it how that ended."""
+        if self.step == "done" and not all(self.finished(what) for what in (STATE, self.asked["what"])):
+            self.begin(self.asked)
         try:
             try:
                 asked = self.ask()
@@ -1470,6 +1597,7 @@ class Fetcher:
     def fail(self, error, stopped):
         log(f"bringing files back failed: {error}")
         self.step, self.error, self.stopped = None, error, stopped
+        self.skipped = self.wanted.told() if self.wanted else []
         if stopped:
             self.fetched = 0
             with contextlib.suppress(Failed):  # the next pass that is asked for nothing removes them
