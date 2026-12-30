@@ -23,9 +23,10 @@ MemoryMax=512M
 User=calimero-backup-fetch
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH
 AmbientCapabilities=CAP_DAC_READ_SEARCH
-# As the uploader's, its root holds only what it needs. Of the backup disk it may
+# As the uploader's, its root holds only what it needs, and is not the same folder, where
+# systemd leaves the uploader's mount points. Of the backup disk it may
 # write to one folder, which calimero-init makes.
-RootDirectory=/run/calimero/uploader-root
+RootDirectory=/run/calimero/fetcher-root
 MountAPIVFS=yes
 BindReadOnlyPaths=/usr /bin /lib -/lib64 /etc/ssl /etc/resolv.conf /etc/hosts /etc/nsswitch.conf
 BindReadOnlyPaths=/run/calimero/backup

@@ -39,7 +39,7 @@ for user in calimero-backup calimero-backup-fetch; do
   getent passwd "$user" >/dev/null \
     || sudo useradd --user-group --system --shell /usr/sbin/nologin --no-create-home "$user"
 done
-mkdir -p "$DATA/backup-upload" "$DATA/tls" "$DATA/merod" "$WORK/backup/.brought-back" "$WORK/recovery" "$WORK/root"
+mkdir -p "$DATA/backup-upload" "$DATA/tls" "$DATA/merod" "$WORK/backup/.brought-back" "$WORK/recovery" "$WORK/root" "$WORK/fetcher-root"
 openssl ecparam -name prime256v1 -genkey -noout -out "$DATA/tls/key.pem"
 echo store >"$DATA/merod/db"
 echo sealed >"$WORK/backup/file"
@@ -141,6 +141,7 @@ PY
 probe() { # UNIT PROBE PROBE_UNIT: the real unit, with this test's paths, the probe, and one run instead of a loop
   sed -e "s#/mnt/data#${DATA}#g" -e "s#/run/calimero/backup-upload.env#${WORK}/env#" \
       -e "s#/run/calimero/backup#${WORK}/backup#" -e "s#/run/calimero/uploader-root#${WORK}/root#" \
+      -e "s#/run/calimero/fetcher-root#${WORK}/fetcher-root#" \
       -e "s#/usr/local/lib/calimero/backup-upload.py#${LIB}/$2#" \
       -e '/calimero-init.service/d' -e '/^Restart/d' \
       -e "s#^\[Service\]\$#[Service]\nType=oneshot\nEnvironment=DATA=${DATA}#" "$1" \
@@ -266,7 +267,7 @@ wait $! || exit 1
 { printf '{"url": "https://manager.example.test"'; head -c 64M /dev/zero | tr '\0' ' '; printf '}'; } >"$state"
 list_after "a list larger than merod reads" removed
 run_block "https://manager.example.test" /unmountable && fail "went on without the backup disk"
-[[ -d "$WORK/init/uploader-root" ]] || fail "no root for the uploader"
+[[ -d "$WORK/init/uploader-root" && -d "$WORK/init/fetcher-root" ]] || fail "no root for each service"
 mkdir -p "$DIR/.brought-back/r-1"
 run_block "" "$DIR" || fail "no URL must be fine"
 [[ ! -e "$DIR/.brought-back" ]] || fail "what was brought back stays though nothing would remove it"
