@@ -121,7 +121,8 @@ UNANSWERED_SECONDS = 3 * 86400
 MAX_LINKS = 40  # in one answer of MAX_ANSWER_BYTES
 LINK_SECONDS = 200  # after which one is asked for again: it is good for 300
 MAX_HEADER = 1024  # of a file's extended header, which holds no more than its path and size
-MAX_READS = 100_000  # of the lists of one node's tars: more than those of 1 TB of parts take
+PAUSE_SECONDS = 5  # before links are asked for once more, or files chosen again as room went
+MAX_READS = 1_000_000  # of the lists of one node's tars: a file over MAX_ANSWER_BYTES takes about one
 MAX_SPARE = 512 * 2**30  # read of one node's tars beside what is wanted: over two hours' worth
 MAX_TARS = 1_000_000
 MAX_WANTED = 200_000  # files of one node: their names are kept in memory
@@ -1108,13 +1109,15 @@ def on_disk():
 
 def check_answer(answer, status, header, value):
     """That the bucket gives a tar, or the part of it asked for."""
-    if answer.status in (403, 404):  # 403 too for a missing one, to an account that may not list
+    # 403 too for a missing one, to an account that may not list. The three others may pass.
+    if 400 <= answer.status < 500 and answer.status not in (400, 408, 416, 429):
         raise BadTar("tar-missing")
-    if answer.status == 416 or (answer.status == status and answer.headers.get(header) != value):
-        raise BadTar("tar-wrong-size")
-    if answer.status != status:
+    if answer.status not in (200, 416, status):
         log(f"the bucket answered {answer.status}")
         raise Failed("bucket-refused")
+    # 200 where a part was asked for: the bucket gives this one only in full.
+    if answer.status != status or answer.headers.get(header) != value:
+        raise BadTar("tar-wrong-size")
 
 
 class Link:
@@ -1144,10 +1147,20 @@ class Link:
             self.renew()
 
 
+def ask_links(mdma, asked, numbers):
+    """The links of the tars `numbers`. One request that fails is not the end of a pass, which may make many."""
+    try:
+        return mdma.fetch_links(asked, numbers)
+    except Failed as failure:
+        log(f"asking for links once more: {failure}")
+    time.sleep(PAUSE_SECONDS)
+    return mdma.fetch_links(asked, numbers)
+
+
 def renew(links):
     """New links for the same tars, MAX_LINKS at most."""
     now = time.monotonic()
-    for link, said in zip(links, links[0].mdma.fetch_links(links[0].asked, [link.tar for link in links]), strict=True):
+    for link, said in zip(links, ask_links(links[0].mdma, links[0].asked, [link.tar for link in links]), strict=True):
         if said[:-1] != link.said[:-1]:
             raise Failed("mdma-refused")
         link.url, link.given_at = said[-1], now
@@ -1439,7 +1452,7 @@ class Fetcher:
                     renew(list(itertools.islice(links, MAX_LINKS)))
                 return links.popleft()
             now = time.monotonic()
-            for said in self.mdma.fetch_links(self.asked, page):
+            for said in ask_links(self.mdma, self.asked, page):
                 waiting.setdefault(said[1], collections.deque()).append(Link(self.mdma, self.asked, said, now))
             self.keep_asking()
 
@@ -1641,6 +1654,8 @@ class Fetcher:
 
         self.each(sorted(self.by_tar), self.bring, take)
         self.wanted.drop(bad)
+        if short:
+            time.sleep(PAUSE_SECONDS)
         return bool(bad or short)
 
     def finish(self):

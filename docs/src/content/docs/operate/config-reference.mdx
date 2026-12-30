@@ -391,7 +391,7 @@ It is the same program, started with `fetch`, and runs wherever the uploader doe
    mdma says which node uploaded each tar; a pack counts only from the node in its name, and the copies of each node are chosen and stored by themselves.
    The nodes' tars are read in turn.
    A tar that is missing, of another size, not whole, not the one with that SHA-256, or not as the uploader makes them is left out.
-   So are all files of a node that has over 200,000 of them, or of which over 512 GiB would be read beside what is wanted, or that needs more than its share of the room: 25% of the backup disk stays free.
+   So are all files of a node that has over 200,000 of them, or whose lists of contents take over 1,000,000 reads, or of which over 512 GiB would be read beside what is wanted, or that needs more than its share of the room: 25% of the backup disk stays free.
    Known limit: the node that needs least room is served first, so where the disk is too small for all, what is left out may be what the restore needs.
    mdma then shows `no-room` for that node; a larger backup disk helps.
    mdma is told how many tars of which node were left out, and why.
