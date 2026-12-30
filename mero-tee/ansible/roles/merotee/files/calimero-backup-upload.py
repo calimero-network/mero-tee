@@ -37,9 +37,17 @@ most 7 days old: every such part is in the bucket, in a tar renewed within 2.5
 days before `at`.
 
 Environment: BACKUP_DIR, BACKUP_UPLOAD_URL, STATE_FILE, NODE_KEY_FILE.
+
+Run as `backup-upload.py fetch` it does the opposite, as another unit and user: when
+mdma names an app and a minute, it brings the files that core builds the app's state
+of that minute from back into BACKUP_DIR/.brought-back/{id}, and removes them once
+mdma does not name them any more. What came back is not to be trusted for that: merod
+opens each file under the cluster's key. STATE_FILE is not used.
 """
 
 import base64
+import collections
+import concurrent.futures
 import contextlib
 import hashlib
 import http.client
@@ -48,11 +56,14 @@ import json
 import math
 import os
 import random
+import re
+import shutil
 import sqlite3
 import stat
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -102,6 +113,33 @@ SIGNED_PREFIX = b" " * 64 + b"calimero.node-backup.v1\n"
 SNAPSHOT, MANIFEST = ".snap", ".manifest"
 OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
+BROUGHT_BACK = ".brought-back"  # merod and the uploader pass over names with a dot
+UNFINISHED = ".unfinished"
+FETCH_FREE_PERCENT = 25  # merod deletes backups early below 20, and stops its packs below 15
+DISK_BLOCK = 4096
+UNANSWERED_SECONDS = 3 * 86400
+MAX_LINKS = 40  # in one answer of MAX_ANSWER_BYTES
+LINK_SECONDS = 200  # after which one is asked for again: it is good for 300
+MAX_HEADER = 1024  # of a file's extended header, which holds no more than its path and size
+PAUSE_SECONDS = 5  # before links are asked for once more, or files chosen again as room went
+MAX_READS = 1_000_000  # of the lists of one node's tars: a file over MAX_ANSWER_BYTES takes about one
+MAX_SPARE = 512 * 2**30  # read of one node's tars beside what is wanted: over two hours' worth
+MAX_TARS = 1_000_000
+MAX_WANTED = 200_000  # files of one node: their names are kept in memory
+MAX_LIES = 20  # tars of one node that were read whole and are not what was said: then nothing of it is taken
+MAX_SKIPPED = 500  # told of at most, each a node and an error: they fit in one answer's size
+AT_ONCE = 8  # requests to the bucket
+COPIES = 2  # the newest one may have no proof
+DAY_MINUTES = 1440
+STATE, FILES = "state", "files"  # what mdma asks for: the files to build from, or the bytes of the app's files
+REQUEST_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
+APP = re.compile(r"(?!(?:system|pieces|code|cluster-key)$|session-|tenant-)[A-Za-z0-9_-]{1,128}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+# As merod names a full copy; a whole state, which nothing is built from, has another name.
+COPY = re.compile(r"[0-9]{20}\.[0-9]{1,20}\.[0-9]{1,20}-[0-9a-f]{32}\.snap")
+PACK = re.compile(r"([0-9]{1,12})\.([0-9]{1,20})\.[0-9a-f]{16}\.pack")
+PROOF = ".proof"
+
 
 class Failed(Exception):
     """A pass that cannot go on; the argument is the code reported to mdma."""
@@ -113,6 +151,26 @@ class Refused(Failed):
     def __init__(self, status):
         super().__init__("over-limit" if status == 429 else "mdma-refused")
         self.status = status
+
+
+class RouteUnknown(Failed):
+    """An mdma that knows nothing of bringing files back."""
+
+
+class Stopped(Failed):
+    """What mdma asked for cannot be brought back. Trying again would not help."""
+
+
+class BadTar(Failed):
+    """A tar that gives nothing. The others still do."""
+
+
+class NoRoom(Exception):
+    """Something else took room of the disk since the files were chosen."""
+
+
+class NotNamed(Exception):
+    """mdma does not ask for this any more."""
 
 
 class FileChanged(Exception):
@@ -277,22 +335,36 @@ def tar_pieces(root, batch):
     yield bytes(2 * tarfile.BLOCKSIZE)
 
 
-def request(method, url, headers, body, unreachable):
-    """One HTTPS request, no redirects: (status, headers, answer)."""
+@contextlib.contextmanager
+def answered(method, url, headers, body, unreachable):
+    """The answer to one HTTPS request, no redirects."""
     parts = urlsplit(url)
     if parts.scheme != "https" or not parts.hostname:
         raise Failed("bad-url")
     connection = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=HTTP_TIMEOUT_SECONDS)
     try:
         connection.request(method, parts.path + (f"?{parts.query}" if parts.query else ""), body, headers)
-        answer = connection.getresponse()
-        return answer.status, answer.headers, answer.read(MAX_ANSWER_BYTES)
+        yield connection.getresponse()
     except (OSError, http.client.HTTPException) as error:
         raise Failed(unreachable) from error
     except UnicodeError as error:
         raise Failed("bad-url") from error
     finally:
         connection.close()
+
+
+def request(method, url, headers, body, unreachable):
+    """(status, headers, answer) of one HTTPS request."""
+    with answered(method, url, headers, body, unreachable) as answer:
+        return answer.status, answer.headers, answer.read(MAX_ANSWER_BYTES)
+
+
+def in_bucket(url):
+    """`url`, unless it leads anywhere but to the bucket's host."""
+    parts = urlsplit(url)
+    if (parts.scheme, parts.netloc) != ("https", BUCKET_HOST):
+        raise Failed("bad-url")
+    return url
 
 
 class Mdma:
@@ -317,6 +389,8 @@ class Mdma:
         status, _, answer = request(
             "POST", f"{self.url}/api/node-backups/{path}", headers, body, "mdma-unreachable"
         )
+        if status == 404 and action == "fetch":
+            raise RouteUnknown("mdma-refused")
         if status != 200:
             log(f"mdma answered {status} to {action}")
             raise Refused(status)
@@ -328,14 +402,11 @@ class Mdma:
     def upload_link(self, sha256, md5, size, parts):
         answer = self._post("upload", "uploads", {"sha256": sha256, "md5": md5, "size": size, "parts": parts})
         try:
-            name, url = answer["object"], answer["url"]
-            parts = urlsplit(url)
+            name, url = answer["object"], in_bucket(answer["url"])
             if not 1 <= len(name.encode()) <= 512:
                 raise ValueError("no object name")
         except (AttributeError, KeyError, TypeError, ValueError) as error:
             raise Failed("mdma-refused") from error
-        if (parts.scheme, parts.netloc) != ("https", BUCKET_HOST):
-            raise Failed("bad-url")
         return name, url
 
     def renew(self, objects):
@@ -358,6 +429,47 @@ class Mdma:
         if not isinstance(answer, dict) or not isinstance(answer.get("bucket"), str):
             raise Failed("mdma-refused")
         return answer.get("confirmed") is True, answer["bucket"]
+
+    def fetch(self, said):
+        """What mdma wants brought back, {id, app, minute, what, tars}, or None. `said`: how it stands."""
+        answer = self._post("fetch", "fetch", said)
+        try:
+            asked = answer["request"]
+            if asked is None:
+                return None
+            asked = {key: asked[key] for key in ("id", "app", "minute", "what", "tars")}
+            good = (
+                REQUEST_ID.fullmatch(asked["id"])
+                and APP.fullmatch(asked["app"])
+                and asked["what"] in (STATE, FILES)
+                and type(asked["minute"]) is int
+                and 0 < asked["minute"] < 10**9
+                and type(asked["tars"]) is int
+                and 0 <= asked["tars"] <= MAX_TARS
+            )
+        except (KeyError, TypeError) as error:
+            raise Failed("bad-request") from error
+        if not good:
+            raise Failed("bad-request")
+        return asked
+
+    def fetch_links(self, asked, numbers):
+        """[(number, node, sha256, size, url)] of the tars `numbers`, to read each. `node` uploaded it."""
+        fields = {"request": asked["id"], "what": asked["what"], "tars": numbers}
+        answer = self._post("fetch-links", "fetch-links", fields)
+        try:
+            links = [
+                (tar["tar"], tar["node"], tar["sha256"], tar["size"], in_bucket(tar["url"])) for tar in answer["tars"]
+            ]
+            good = [link[0] for link in links] == numbers and all(
+                type(node) is int and 0 <= node < 2**64 and SHA256.fullmatch(sha256) and type(size) is int and size > 0
+                for _, node, sha256, size, _ in links
+            )
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            raise Failed("mdma-refused") from error
+        if not good:
+            raise Failed("mdma-refused")
+        return links
 
 
 class PartList:
@@ -986,13 +1098,673 @@ class Uploader:
         return self.error
 
 
+@contextlib.contextmanager
+def on_disk():
+    """An error of the disk is not the bucket's."""
+    try:
+        yield
+    except OSError as error:
+        raise Failed("disk-unwritable") from error
+
+
+def check_answer(answer, status, header, value):
+    """That the bucket gives a tar, or the part of it asked for."""
+    # 403 too for a missing one, to an account that may not list. The three others may pass.
+    if 400 <= answer.status < 500 and answer.status not in (400, 408, 416, 429):
+        raise BadTar("tar-missing")
+    if answer.status not in (200, 416, status):
+        log(f"the bucket answered {answer.status}")
+        raise Failed("bucket-refused")
+    # 200 where a part was asked for: the bucket gives this one only in full.
+    if answer.status != status or answer.headers.get(header) != value:
+        raise BadTar("tar-wrong-size")
+
+
+class Link:
+    """A tar of the bucket and the link to read it by, asked for again when that is old."""
+
+    def __init__(self, mdma, asked, said, given_at):
+        self.mdma, self.asked, self.said, self.given_at, self.reads = mdma, asked, said, given_at, 0
+        self.tar, self.node, self.sha256, self.size, self.url = said
+
+    def renew(self):
+        renew([self])
+
+    def is_old(self):
+        return time.monotonic() - self.given_at > LINK_SECONDS
+
+    @contextlib.contextmanager
+    def get(self, headers):
+        """The bucket's answer. One that may be about an old link counts only with a new one."""
+        if self.is_old():
+            self.renew()
+        for is_new in (False, True):
+            self.reads += 1
+            with answered("GET", self.url, headers, None, "bucket-unreachable") as answer:
+                if is_new or answer.status not in (400, 403):
+                    yield answer
+                    return
+            self.renew()
+
+
+def ask_links(mdma, asked, numbers):
+    """The links of the tars `numbers`. One request that fails is not the end of a pass, which may make many."""
+    try:
+        return mdma.fetch_links(asked, numbers)
+    except Failed as failure:
+        log(f"asking for links once more: {failure}")
+    time.sleep(PAUSE_SECONDS)
+    return mdma.fetch_links(asked, numbers)
+
+
+def renew(links):
+    """New links for the same tars, MAX_LINKS at most."""
+    now = time.monotonic()
+    for link, said in zip(links, ask_links(links[0].mdma, links[0].asked, [link.tar for link in links]), strict=True):
+        if said[:-1] != link.said[:-1]:
+            raise Failed("mdma-refused")
+        link.url, link.given_at = said[-1], now
+
+
+class RemoteTar:
+    """A tar in the bucket, read a little at a time where its headers are."""
+
+    def __init__(self, link, pace):
+        self.link, self.pace, self.start, self.held = link, pace, 0, b""
+
+    def read(self, at, count):
+        """`count` bytes from `at` on, all of them within the tar."""
+        if not self.start <= at <= at + count <= self.start + len(self.held):
+            last = min(at + MAX_ANSWER_BYTES, self.link.size) - 1
+            self.pace(last + 1 - at)
+            with self.link.get({"Range": f"bytes={at}-{last}"}) as answer:
+                check_answer(answer, 206, "Content-Range", f"bytes {at}-{last}/{self.link.size}")
+                self.start, self.held = at, answer.read(MAX_ANSWER_BYTES)
+            if len(self.held) != last + 1 - at:
+                raise Failed("bucket-unreachable")
+        return self.held[at - self.start : at - self.start + count]
+
+
+def extended(header):
+    """What an extended header says: the path and the size are all that the uploader ever writes there."""
+    said = {}
+    while header:
+        count = int(header.partition(b" ")[0])
+        record = header[:count]
+        key, _, value = record.partition(b" ")[2].partition(b"=")
+        if len(record) != count or record[-1:] != b"\n" or key not in (b"path", b"size"):
+            raise BadTar("tar-damaged")
+        said[key], header = value[:-1].decode(), header[count:]
+    return said
+
+
+def members(read, size):
+    """(path, offset, size, mtime) of each file in a tar, which must be whole and as `tar_pieces` makes it.
+
+    `tarfile` itself would keep every header of the whole tar, however many and large."""
+    at, end, count, said = 0, size - 2 * tarfile.BLOCKSIZE, 0, None
+    while at < end:
+        info = tarfile.TarInfo.frombuf(read(at, tarfile.BLOCKSIZE), "utf-8", "strict")
+        at += tarfile.BLOCKSIZE
+        length = info.size if said is None else int(said.get(b"size", info.size))
+        after = at + length + -length % tarfile.BLOCKSIZE
+        if length < 0:
+            raise BadTar("tar-damaged")
+        if info.type == tarfile.XHDTYPE and said is None and length <= MAX_HEADER:
+            said = extended(read(at, length))
+        elif info.type == tarfile.REGTYPE and count < BATCH_FILES and 0 <= info.mtime < 8**11:  # what fits its field
+            yield info.name if said is None else said.get(b"path", info.name), at, length, info.mtime
+            count, said = count + 1, None
+        else:
+            raise BadTar("tar-damaged")
+        at = after
+    if at != end or said is not None or any(read(end, size - end)):
+        raise BadTar("tar-damaged")
+
+
+def contents(link, pace):
+    """The `members` of a tar in the bucket."""
+    try:
+        yield from members(RemoteTar(link, pace).read, link.size)
+    except Failed:
+        raise
+    except Exception as error:  # noqa: BLE001 - whatever a made-up header leads to, only this tar is bad
+        raise BadTar("tar-damaged") from error
+
+
+def size_at(root, path):
+    """The size of the regular file at `path`, reached over no link; None: there is none."""
+    try:
+        with open_under(root, path) as file:
+            info = os.fstat(file.fileno())
+    except OSError:
+        return None
+    return info.st_size if stat.S_ISREG(info.st_mode) else None
+
+
+def place(node, path):
+    """Where a file that `node` uploaded goes in a request's folder. A pack's name says its node."""
+    return path if path.startswith("pieces/") else f"{node}/{path}"
+
+
+class Wanted:
+    """Which files of the tars are wanted, and where they are: {(node, path): (tar, sha256, offset, size, mtime)}.
+
+    Any node may upload anything under any name, so each node's files are chosen and counted by themselves.
+    """
+
+    def __init__(self, asked):
+        self.app, self.minute, self.what = asked["app"], asked["minute"], asked["what"]
+        self.found = {}
+        # {node: how many} files, tars that were not what was said, reads of lists, and bytes read in vain.
+        self.counts, self.lies, self.reads, self.spent = {}, {}, {}, {}
+        self.sizes = {}  # {tar: size}
+        self.left_out = {}  # {node: error}
+        self.skipped = {}  # {(node, error): tars}
+
+    def wants(self, node, path):
+        folder, _, name = path.rpartition("/")
+        if self.what == FILES:
+            return folder == f"{self.app}/{SEGMENTS}" and SHA256.fullmatch(name)
+        if folder == "pieces":
+            pack = PACK.fullmatch(name)
+            return pack and pack[2] == str(node) and int(pack[1]) <= self.minute + DAY_MINUTES
+        return folder == self.app and COPY.fullmatch(name.removesuffix(MANIFEST).removesuffix(PROOF))
+
+    def skip(self, node, error, tar):
+        self.skipped.setdefault((node, error), set()).add(tar)
+
+    def add(self, link, files):
+        """Take of `files`, which the list of a tar names, what is wanted."""
+        tar, node, self.sizes[link.tar] = link.tar, link.node, link.size
+        self.reads[node] = self.reads.get(node, 0) + link.reads
+        if self.reads[node] > MAX_READS and node not in self.left_out:
+            self.leave_out(node, "too-much-to-read")
+        for path, offset, size, mtime in files:
+            if not size or not self.wants(node, path):
+                continue
+            if node in self.left_out:
+                self.skip(node, self.left_out[node], tar)
+                return
+            key = (node, sys.intern(path))  # the nodes have many of one name
+            old = self.found.get(key)
+            if old is None or old[4] < mtime:  # only a proof is ever written again
+                self.found[key] = (tar, link.sha256, offset, size, mtime)
+            if old is None:
+                self.counts[node] = self.counts.get(node, 0) + 1
+                if self.counts[node] > MAX_WANTED:
+                    self.leave_out(node, "too-many-files")
+
+    def leave_out(self, node, error):
+        """Take nothing of `node`."""
+        self.left_out[node] = error
+        for key in [key for key in self.found if key[0] == node]:
+            self.skip(node, error, self.found.pop(key)[0])
+
+    def drop(self, bad):
+        """Take nothing of the tars `bad`, {tar: (node, error)}: they were read, and gave nothing."""
+        for tar, (node, error) in bad.items():
+            self.skip(node, error, tar)
+            self.lies[node] = self.lies.get(node, 0) + 1
+            self.spent[node] = self.spent.get(node, 0) + self.sizes[tar]
+        for key in [key for key, found in self.found.items() if found[0] in bad]:
+            del self.found[key]
+        for node, error in dict(bad.values()).items():
+            if self.lies[node] > MAX_LIES:
+                self.leave_out(node, error)
+
+    def told(self):
+        """What was skipped, as mdma is told."""
+        return [
+            {"node": node, "error": error, "tars": len(tars)} for (node, error), tars in sorted(self.skipped.items())
+        ][:MAX_SKIPPED]
+
+    def nothing(self, error):
+        """Nothing is left: for what was skipped, if anything was."""
+        most = max(self.skipped, key=lambda key: len(self.skipped[key]), default=(None, error))
+        return Stopped(most[1])
+
+    def chosen(self):
+        """Of what was found, what the state is built from."""
+        if self.what == FILES:
+            if self.skipped and not self.found:
+                raise self.nothing(None)
+            return self.found
+        before, copies = (self.minute + 1) * 60, {}
+        for (node, path), found in self.found.items():
+            if path.endswith(SNAPSHOT) and (node, path + MANIFEST) in self.found and found[4] < before:
+                copies.setdefault(node, []).append((found[4], path))
+        copies = [(at, node, path) for node, own in copies.items() for at, path in sorted(own)[-COPIES:]]
+        if not copies:
+            raise self.nothing("no-copy")
+        names = {(node, path + end) for _, node, path in copies for end in ("", MANIFEST, PROOF)}
+        # A new leader begins with a copy, so a node's packs go with its own copies, and the time of
+        # another node's says nothing of them. A copy is of a time before its file was written.
+        first = {}
+        for at, node, _ in sorted(copies, reverse=True):
+            first[node] = at // 60 - DAY_MINUTES
+        any_first = min(first.values())
+        return {
+            (node, path): found
+            for (node, path), found in self.found.items()
+            if (node, path) in names
+            or (path.startswith("pieces/") and int(PACK.fullmatch(path[7:])[1]) >= first.get(node, any_first))
+        }
+
+
+def on_blocks(size):
+    """What a file of `size` takes of the disk."""
+    return -(-size // DISK_BLOCK) * DISK_BLOCK
+
+
+class Fetcher:
+    def __init__(self, backup, mdma):
+        self.backup, self.mdma = backup, mdma
+        self.root = os.path.join(backup, BROUGHT_BACK)
+        self.lock, self.free_at, self.halted = threading.Lock(), 0, threading.Event()
+        self.begin(None)
+
+    def begin(self, asked):
+        """Work on `asked`, of which nothing is known yet."""
+        self.asked, self.step, self.error, self.stopped = asked, None, None, False
+        self.wanted, self.skipped = asked and Wanted(asked), []
+        self.chosen, self.listed, self.fetched = None, set(), 0
+
+    def ask(self):
+        """Tell mdma how it stands. What it wants now."""
+        self.asked_at = time.monotonic()
+        asked = self.mdma.fetch(
+            {
+                "request": self.asked and self.asked["id"],
+                "what": self.asked and self.asked["what"],
+                "step": self.step,
+                "error": self.error,
+                "tarsRead": len(self.listed),
+                "files": None if self.chosen is None else len(self.chosen),
+                "bytes": None if self.chosen is None else sum(found[3] for found in self.chosen.values()),
+                "bytesFetched": self.fetched,
+                "diskFreePercent": free_percent(self.root),
+                "skipped": self.skipped,
+            }
+        )
+        if asked:
+            with on_disk(), contextlib.suppress(FileNotFoundError):
+                os.utime(os.path.join(self.root, asked["id"]))  # `forget_old` goes by it
+        return asked
+
+    def keep_asking(self):
+        """During long work: that mdma still wants it."""
+        if time.monotonic() - self.asked_at < PASS_SECONDS:
+            return
+        try:
+            asked = self.ask()
+        except Failed as failure:
+            log(f"could not tell mdma how the fetch goes: {failure}")
+            return
+        if asked != self.asked:
+            raise NotNamed
+
+    def remove(self, but=None):
+        """Every folder but the one of the request `but`."""
+        with on_disk(), os.scandir(self.root) as entries:
+            for entry in entries:
+                if entry.name == but and entry.is_dir(follow_symlinks=False):
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path)
+                else:
+                    os.unlink(entry.path)
+
+    def forget_old(self):
+        """mdma did not answer. After UNANSWERED_SECONDS nobody comes for the files any more."""
+        with on_disk(), os.scandir(self.root) as entries:
+            times = [entry.stat(follow_symlinks=False).st_mtime for entry in entries]
+        if any(abs(time.time() - answered_at) > UNANSWERED_SECONDS for answered_at in times):
+            self.remove()
+            self.begin(None)
+            log("mdma did not answer for days; what was brought back is removed")
+
+    def pace(self, count):
+        """BYTES_PER_SECOND at most, for all requests together."""
+        with self.lock:
+            now = time.monotonic()
+            self.free_at = max(self.free_at, now) + count / BYTES_PER_SECOND
+            wait = self.free_at - now
+        if self.halted.wait(wait):
+            raise Failed("halted")
+
+    def next_link(self, numbers, waiting, busy):
+        """The tar to read next, one of the node that is read from least.
+
+        Half the requests at most go to one node, until it is known that no other has any: what one
+        uploaded may take long. {node: links}: `waiting`; {node: how many}: `busy`."""
+        while True:
+            nodes = [node for node, links in waiting.items() if links]
+            least = min(nodes, key=lambda node: busy[node], default=None)
+            page = []
+            if least is None or busy[least] >= (AT_ONCE + 1) // 2:
+                page = list(itertools.islice(numbers, MAX_LINKS))
+            if not page:
+                if least is None:
+                    return None
+                links = waiting[least]
+                if links[0].is_old():
+                    renew(list(itertools.islice(links, MAX_LINKS)))
+                return links.popleft()
+            now = time.monotonic()
+            for said in ask_links(self.mdma, self.asked, page):
+                waiting.setdefault(said[1], collections.deque()).append(Link(self.mdma, self.asked, said, now))
+            self.keep_asking()
+
+    def each(self, numbers, work, take):
+        """`take` what `work` answers for each of the tars `numbers`, AT_ONCE of them at a time.
+
+        One that fails ends no other, and none is begun once many did."""
+        self.halted.clear()
+        numbers, waiting, running, failures = iter(numbers), {}, {}, []
+        with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
+            try:
+                while True:
+                    try:
+                        while len(running) < AT_ONCE and len(failures) < AT_ONCE:
+                            link = self.next_link(numbers, waiting, collections.Counter(running.values()))
+                            if link is None:
+                                break
+                            running[pool.submit(work, link)] = link.node
+                    except Failed as failure:
+                        failures += [failure] * AT_ONCE
+                    if not running:
+                        break
+                    for one in concurrent.futures.wait(running, 1, concurrent.futures.FIRST_COMPLETED).done:
+                        del running[one]
+                        try:
+                            take(*one.result())
+                        except Failed as failure:
+                            failures.append(failure)
+                    self.keep_asking()
+            finally:
+                self.halted.set()
+        if failures:
+            raise failures[0]
+
+    def look(self):
+        """Read every tar's list of contents, but those that were read before a failure."""
+        self.step, wanted = "listing", self.wanted
+
+        def listed(link):
+            if link.node in wanted.left_out:
+                return link, [], wanted.left_out[link.node]
+            try:
+                return link, [file for file in contents(link, self.pace) if wanted.wants(link.node, file[0])], None
+            except BadTar as bad:
+                return link, [], str(bad)
+
+        def take(link, files, error):
+            if error:
+                wanted.skip(link.node, error, link.tar)
+            wanted.add(link, files)
+            self.listed.add(link.tar)
+
+        self.each([tar for tar in range(self.asked["tars"]) if tar not in self.listed], listed, take)
+
+    def choose(self):
+        """Choose of what was found, leaving out the nodes whose files do not fit."""
+        while True:
+            chosen = self.wanted.chosen()
+            if self.asked["what"] == FILES:
+                chosen = {key: found for key, found in chosen.items() if size_at(self.backup, key[1]) != found[3]}
+            self.chosen = chosen
+            out, error = self.too_slow(), "too-much-to-read"
+            if not out:
+                out, error = self.too_large(chosen), "no-room"
+            if not out:
+                break
+            for node in out:
+                self.wanted.leave_out(node, error)
+                self.unlink(key for key in chosen if key[0] == node)
+        self.skipped = self.wanted.told()
+
+    def missing(self):
+        """{tar: what is to come of it}, in its order there: what was chosen and is not in the folder."""
+        out = {}
+        for key, found in self.chosen.items():
+            if size_at(self.folder, place(*key)) != found[3]:
+                out.setdefault(found[0], []).append((key, found))
+        for files in out.values():
+            files.sort(key=lambda file: file[1][2])
+        return out
+
+    def too_slow(self):
+        """The nodes of which too much would be read beside what is wanted."""
+        spare = dict(self.wanted.spent)
+        for tar, files in self.missing().items():
+            node = files[0][0][0]
+            spare[node] = spare.get(node, 0) + self.wanted.sizes[tar] - sum(found[3] for _, found in files)
+        return [node for node, count in spare.items() if count > MAX_SPARE and node not in self.wanted.left_out]
+
+    def unlink(self, keys):
+        """Remove these files, as far as they are there: they would take the others' room."""
+        for key in keys:
+            folder, _, last = place(*key).rpartition("/")
+            with on_disk(), contextlib.suppress(FileNotFoundError):
+                fd = open_folder(self.folder, folder)
+                try:
+                    os.unlink(last, dir_fd=fd)
+                finally:
+                    os.close(fd)
+
+    def too_large(self, chosen):
+        """The nodes whose files do not fit. The one that needs least goes first, so none gets less than an even share."""
+        room, needs = self.room(), {}
+        for (node, path), (*_, size, _) in chosen.items():
+            needs[node] = needs.get(node, 0) + on_blocks(size)
+            if size_at(self.folder, place(node, path)) == size:
+                room += on_blocks(size)
+        out = []
+        for need, node in sorted((need, node) for node, need in needs.items()):
+            if need <= room:
+                room -= need
+            else:
+                out.append(node)
+        return out
+
+    def room(self):
+        """What may still be written to the disk."""
+        with on_disk():
+            disk = os.statvfs(self.root)
+        return disk.f_bavail * disk.f_frsize - FETCH_FREE_PERCENT * disk.f_blocks * disk.f_frsize // 100
+
+    def check_room(self, files):
+        if sum(on_blocks(size) for *_, size, _ in files) > self.room():
+            raise NoRoom
+
+    def bring(self, link):
+        """Read one tar to its end, as only that shows its checksum, and keep what is wanted of it."""
+        try:
+            return link, self.keep(link), None
+        except NoRoom:
+            return link, 0, "no-room"
+        except BadTar as bad:
+            with on_disk():
+                for number in range(len(self.by_tar[link.tar])):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(os.path.join(self.folder, UNFINISHED, f"{link.tar}-{number}"))
+            return link, 0, str(bad)
+
+    def keep(self, link):
+        """The bytes of the files that a tar brought."""
+        files = self.by_tar[link.tar]
+        if any(key[0] != link.node or found[1] != link.sha256 for key, found in files):
+            raise Failed("mdma-refused")
+        self.check_room([found for _, found in files])
+        digest, at, waiting, out = hashlib.sha256(), 0, list(enumerate(files)), None
+        name = os.path.join(self.folder, UNFINISHED, f"{link.tar}-{{}}")
+        try:
+            with link.get({}) as answer:
+                check_answer(answer, 200, "Content-Length", str(link.size))
+                while chunk := answer.read(CHUNK):
+                    self.pace(len(chunk))
+                    digest.update(chunk)
+                    while waiting:
+                        number, (_, (_, _, offset, length, _)) = waiting[0]
+                        if offset >= at + len(chunk):
+                            break
+                        with on_disk():
+                            out = out or open(name.format(number), "xb")  # noqa: SIM115
+                            out.write(chunk[max(0, offset - at) : offset + length - at])
+                            if offset + length > at + len(chunk):
+                                break
+                            out.flush()
+                            os.fsync(out.fileno())
+                            out.close()
+                        out = None
+                        waiting.pop(0)
+                    at += len(chunk)
+            if at != link.size:
+                raise Failed("bucket-unreachable")
+        finally:
+            if out:
+                out.close()
+        if waiting or digest.hexdigest() != link.sha256:
+            raise BadTar("tar-damaged")
+        with on_disk():
+            for number, (key, _) in enumerate(files):
+                folder, _, last = place(*key).rpartition("/")
+                os.makedirs(os.path.join(self.folder, folder), exist_ok=True)
+                fd = open_folder(self.folder, folder)
+                try:
+                    os.replace(name.format(number), last, dst_dir_fd=fd)
+                finally:
+                    os.close(fd)
+        return sum(found[3] for _, found in files)
+
+    def fetch(self):
+        """Bring back what was chosen and is not there yet. Whether to choose again, as a tar was bad or room went."""
+        self.step, self.by_tar = "fetching", self.missing()
+        missing = sum(found[3] for files in self.by_tar.values() for _, found in files)
+        self.fetched = sum(found[3] for found in self.chosen.values()) - missing
+        bad, short = {}, []
+
+        def take(link, count, error):
+            self.fetched += count
+            if error == "no-room":
+                short.append(link.tar)
+            elif error:
+                bad[link.tar] = link.node, error
+
+        self.each(sorted(self.by_tar), self.bring, take)
+        self.wanted.drop(bad)
+        if short:
+            time.sleep(PAUSE_SECONDS)
+        return bool(bad or short)
+
+    def finish(self):
+        """Say on the disk that everything is there, once it is sure to stay."""
+        with on_disk():
+            unfinished, marker = os.path.join(self.folder, UNFINISHED), f"{self.asked['what']}.json"
+            temporary = os.path.join(unfinished, marker)
+            with open(temporary, "w", encoding="utf-8") as file:
+                json.dump(self.asked | {"skipped": self.skipped}, file)
+                file.flush()
+                os.fsync(file.fileno())
+            # Every folder's new names, before the one that vouches for them.
+            for folder in {place(*key).rpartition("/")[0] for key in self.chosen}:
+                self.sync(folder)
+            os.replace(temporary, os.path.join(self.folder, marker))
+            self.sync("")
+            shutil.rmtree(unfinished)
+
+    def sync(self, folder):
+        fd = open_folder(self.folder, folder)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def finished(self, what):
+        """What the marker of `what` says, if it is one of this request."""
+        try:
+            with open_under(self.folder, f"{what}.json") as file:
+                said = json.loads(file.read(MAX_ANSWER_BYTES))
+        except (OSError, ValueError, RecursionError):
+            return None
+        same = ("id", "app", "minute")
+        return said if isinstance(said, dict) and [said.get(k) for k in same] == [self.asked[k] for k in same] else None
+
+    def work(self):
+        self.folder = os.path.join(self.root, self.asked["id"])
+        if self.asked["what"] == FILES and not self.finished(STATE):
+            raise Stopped("state-missing")
+        if said := self.finished(self.asked["what"]):
+            self.step, self.skipped = "done", said.get("skipped", [])
+            return
+        with on_disk():
+            shutil.rmtree(os.path.join(self.folder, UNFINISHED), ignore_errors=True)
+            os.makedirs(os.path.join(self.folder, UNFINISHED))
+        if self.chosen is None:
+            self.look()
+            self.choose()
+        while self.fetch():
+            self.choose()
+        self.finish()
+        self.step = "done"
+        log(f"brought back {len(self.chosen)} files, {self.fetched} bytes")
+        for one in self.skipped:
+            log(f"{one['tars']} tars of node {one['node']} were left out: {one['error']}")
+
+    def run_pass(self):
+        """Ask mdma what it wants, do that, and tell it how that ended."""
+        if self.step == "done" and not all(self.finished(what) for what in (STATE, self.asked["what"])):
+            self.begin(self.asked)
+        try:
+            try:
+                asked = self.ask()
+            except Failed as failure:
+                if not isinstance(failure, RouteUnknown):
+                    log(f"could not ask mdma what to bring back: {failure}")
+                if str(failure) == "bad-request":
+                    self.begin(None)
+                    self.error = str(failure)
+                self.forget_old()
+                return
+            if asked is None or asked != self.asked:
+                self.begin(asked)
+            self.remove(but=asked and asked["id"])
+            if asked is None or self.stopped or self.step == "done":
+                return
+            self.error = None
+            self.work()
+        except NotNamed:
+            log("mdma does not want this back any more")
+            return
+        except Failed as failure:
+            self.fail(str(failure), isinstance(failure, Stopped))
+        except Exception as failure:  # noqa: BLE001 - the text may hold a file's name
+            log(f"unexpected {type(failure).__name__}")
+            self.fail("internal", False)
+        with contextlib.suppress(Failed):  # told again in a minute
+            self.ask()
+
+    def fail(self, error, stopped):
+        log(f"bringing files back failed: {error}")
+        self.step, self.error, self.stopped = None, error, stopped
+        self.skipped = self.wanted.told() if self.wanted else []
+        if stopped:
+            self.fetched = 0
+            with contextlib.suppress(Failed):  # the next pass that is asked for nothing removes them
+                self.remove()
+
+
 def main():
     mdma = Mdma(os.environ["BACKUP_UPLOAD_URL"], os.environ["NODE_KEY_FILE"])
-    uploader = Uploader(os.environ["BACKUP_DIR"], os.environ["STATE_FILE"], mdma)
+    if sys.argv[1:] == ["fetch"]:
+        worker = Fetcher(os.environ["BACKUP_DIR"], mdma)
+    else:
+        worker = Uploader(os.environ["BACKUP_DIR"], os.environ["STATE_FILE"], mdma)
     time.sleep(random.uniform(0, PASS_SECONDS))  # so nodes that boot together do not report together
     while True:
         started = time.monotonic()
-        uploader.run_pass()
+        worker.run_pass()
         time.sleep(max(0, started + PASS_SECONDS - time.monotonic()))
 
 

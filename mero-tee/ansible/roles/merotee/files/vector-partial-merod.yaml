@@ -29,6 +29,7 @@ sources:
     #
     # `calimero-backup-upload.service` says why sealed backups are not leaving
     # the machine: counts and fixed error codes, never a file's name.
+    # `calimero-backup-fetch.service` says the same of files that come back.
     #
     # `vector.service` and `vmagent.service` collect themselves. That is less
     # circular than it sounds: a shipper that fails at startup leaves nothing
@@ -40,6 +41,7 @@ sources:
       [
         "calimero-init.service",
         "calimero-backup-upload.service",
+        "calimero-backup-fetch.service",
         "calimero-tls-cert.service",
         "calimero-tls-cert-custom.service",
         "merod.service",

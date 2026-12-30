@@ -233,12 +233,15 @@ jobs:
 
       # The backup uploader against a stand-in for mdma and the bucket: only
       # finished sealed files leave, and a crash or an outage at any step
-      # neither loses nor repeats one. Then its unit, run by systemd itself.
-      - name: Check backups are copied off the node whole and once
+      # neither loses nor repeats one. The same program bringing them back: only
+      # what was asked for, from whole tars of the bucket alone. Then both units,
+      # run by systemd itself.
+      - name: Check backups are copied off the node whole and once, and come back whole
         id: backup_upload_test
         shell: bash
         run: |
           python3 scripts/ci/tests/backup-upload-test.py
+          python3 scripts/ci/tests/backup-fetch-test.py
           scripts/ci/tests/backup-upload-unit-test.sh
 
       # merod 1.0 takes its storage key from mero-kms only and its cluster
@@ -544,7 +547,7 @@ jobs:
             --checks-line "- token files created under umask: ${{ steps.secret_umask_test.outcome }}" \
             --checks-line "- data disk mounted before use: ${{ steps.data_disk_test.outcome }}" \
             --checks-line "- recovery and backup disks mounted safely: ${{ steps.app_disks_test.outcome }}" \
-            --checks-line "- backups copied off the node whole and once: ${{ steps.backup_upload_test.outcome }}" \
+            --checks-line "- backups copied off the node whole and once, and back whole: ${{ steps.backup_upload_test.outcome }}" \
             --checks-line "- merod 1.0 configured from metadata, keyed by the KMS: ${{ steps.store_encryption_test.outcome }}" \
             --checks-line "- merod.env and merod.service carry only whitelisted keys: ${{ steps.merod_env_whitelist_test.outcome }}" \
             --checks-line "- outbound-hosts becomes merod's [outbound] settings: ${{ steps.outbound_settings_test.outcome }}" \
