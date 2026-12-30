@@ -130,6 +130,7 @@ restore_run="${restore_run//\/etc\/calimero\/merod.env/$WORK/restore.env}"
 # What is on the disk is looked for in a folder here; the value itself stays as the metadata has it.
 restore_run="${restore_run//-d \"\$dir\"/-d \"$DISK\$dir\"}"
 restore_run="${restore_run//-L \"\$dir\"/-L \"$DISK\$dir\"}"
+restore_run="${restore_run//-e \/backup/-e $DISK/backup}"
 boot_restore() { # RESTORE_DIR BACKUP_DIR JOB_NODE [what is mounted at /restore already]
   local value="$1"
   : >"$WORK/did"; : >"$WORK/restore.env"; rm -f "$WORK/refused"
@@ -137,7 +138,7 @@ boot_restore() { # RESTORE_DIR BACKUP_DIR JOB_NODE [what is mounted at /restore 
   (
     # shellcheck disable=SC2030,SC2031,SC2034,SC2329
     {
-      BACKUP_DIR="$2" JOB_NODE="$3" LOG=/dev/null
+      BACKUP_DIR="$2" JOB_NODE="$3" LOG=/dev/null CALIMERO_HOME="$WORK" CALIMERO_NODE=default
       log() { :; }
       fatal() { echo "$*" >"$WORK/refused"; exit 9; }
       get_meta() { [[ "$1" == restore-dir ]] && printf '%s\n' "$value"; }
@@ -172,8 +173,15 @@ boot_restore /backup/.restore /backup "" || fail "the folder was refused: $(cat 
 [[ "$(cat "$WORK/restore.env")" == 'MEROD_RESTORE_FROM="/restore"' ]] || fail "merod must learn the path: $(cat "$WORK/restore.env")"
 boot_restore /backup/.restore /backup "" "$OWN" || fail "the folder, mounted already, was refused"
 [[ ! -s "$WORK/did" ]] || fail "the folder was mounted twice"
+restore_refused "without 'restore-dir'" "" /backup ""
+mkdir "$WORK/default"
+touch "$WORK/default/config.toml"
+boot_restore "" /backup "" || fail "a node set up before must start without restore-dir while the folder is still there"
+[[ ! -s "$WORK/did" && ! -s "$WORK/restore.env" ]] || fail "something was mounted without restore-dir"
+rm -r "$WORK/default" "$DISK/backup/.restore"
 boot_restore "" /backup "" || fail "no restore-dir must be fine"
 [[ ! -s "$WORK/did" && ! -s "$WORK/restore.env" ]] || fail "something was mounted without restore-dir"
+mkdir "$DISK/backup/.restore"
 for bad in / /backup /backup/ /backup/.restore/ /backup/.restore/x /backup/app /backup/../mnt/data /mnt/data /restore .restore; do
   restore_refused "must be /backup/.restore" "$bad" /backup ""
 done

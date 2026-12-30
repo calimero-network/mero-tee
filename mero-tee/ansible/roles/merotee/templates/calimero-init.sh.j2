@@ -1304,6 +1304,9 @@ if [[ -n "$RESTORE_DIR" ]]; then
   mount_restore_folder "$RESTORE_DIR"
   printf 'MEROD_RESTORE_FROM="/restore"\n' >> /etc/calimero/merod.env
   chmod 0644 /etc/calimero/merod.env
+elif [[ -e /backup/.restore && ! -f "$CALIMERO_HOME/$CALIMERO_NODE/config.toml" ]]; then
+  # A metadata read that failed looks the same, and merod would found a new, empty cluster.
+  fatal "the backup disk holds /backup/.restore on the first boot, without 'restore-dir' metadata to found the cluster from it"
 fi
 
 # calimero-backup-upload.service copies what merod seals there off the machine,
