@@ -125,9 +125,11 @@ mkdir -p /backup/.restore/system
 echo old >/backup/.restore/system/1.snap
 restore || fail "the folder was refused: $(cat "$WORK/refused" 2>/dev/null)"
 [[ "$(cat /restore/system/1.snap)" == old ]] || fail "/restore does not show the folder"
-for option in ro nosuid nodev noexec; do
+for option in ro nosuid nodev noexec nosymfollow; do
   findmnt -n -o VFS-OPTIONS --mountpoint /restore | tr , '\n' | grep -qx "$option" || fail "/restore is mounted without $option"
 done
+ln -s /etc/passwd /backup/.restore/link
+if cat /restore/link >/dev/null 2>&1; then fail "a link in the folder leads out of it"; fi
 if touch /restore/new 2>/dev/null; then fail "/restore can be written"; fi
 touch /backup/new || fail "the rest of the disk became read-only"
 restore || fail "the folder, mounted already, was refused: $(cat "$WORK/refused" 2>/dev/null)"

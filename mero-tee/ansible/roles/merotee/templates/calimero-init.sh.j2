@@ -1275,7 +1275,8 @@ mount_restore_folder() {
     || fatal "restore-dir is set but /backup/.restore is no folder on the backup disk"
   mkdir -p /restore
   if ! mountpoint -q /restore; then
-    mount --bind -o ro,nosuid,nodev,noexec "$dir" /restore >>"$LOG" 2>&1 \
+    # nosymfollow: a link inside would lead merod to other files of this node.
+    mount --bind -o ro,nosuid,nodev,noexec,nosymfollow "$dir" /restore >>"$LOG" 2>&1 \
       || fatal "could not mount /backup/.restore at /restore"
   fi
   disk="$(readlink -f /dev/disk/by-id/google-backup)"
