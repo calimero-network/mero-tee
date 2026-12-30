@@ -11,7 +11,8 @@
 #   * a disk is mounted with exec, or merod never learns the path;
 #   * a job node, which holds no app data, mounts one;
 #   * it is mounted anywhere but at its known mount point;
-#   * the node goes on with something else mounted there.
+#   * the node goes on with something else mounted there;
+#   * merod founds a cluster from anything but the backup disk's one folder for that.
 #
 # Usage: scripts/ci/tests/calimero-init-app-disks-test.sh
 # shellcheck disable=SC2016
@@ -114,6 +115,74 @@ refused "another disk at /backup" backup /backup "/backup $WORK/dev/sdd"
 refused "a tmpfs at /backup" backup /backup "/backup tmpfs"
 refused "a folder of the disk at /backup" backup /backup "/backup $WORK/dev/sdb[/old]"
 refused "two mounts at /backup" backup /backup "/backup $WORK/dev/sdb" "/backup $WORK/dev/sdd"
+
+# --- restore-dir: a cluster founded again from a folder of the backup disk ---
+restore="$(sed -n '/^RESTORE_DIR=/,/^fi$/p' <<<"$code")"
+restore_fn="$(sed -n '/^mount_restore_folder() {$/,/^}$/p' <<<"$code")"
+[[ -n "$restore" && -n "$restore_fn" ]] || fail "restore-dir must be read into RESTORE_DIR and mounted by mount_restore_folder"
+backup_block=$(grep -nF 'mount_app_disk backup "$BACKUP_DIR"' <<<"$code" | cut -d: -f1)
+(( backup_block < $(grep -n '^RESTORE_DIR=' <<<"$code" | cut -d: -f1) )) || fail "restore-dir must come after the backup disk is mounted"
+DISK="$WORK/disk"
+OWN="$WORK/dev/sdb[/.restore]"
+restore_run="${restore_fn}"$'\n'"${restore}"
+restore_run="${restore_run//\/dev\/disk\/by-id/$WORK/by-id}"
+restore_run="${restore_run//\/etc\/calimero\/merod.env/$WORK/restore.env}"
+# What is on the disk is looked for in a folder here; the value itself stays as the metadata has it.
+restore_run="${restore_run//-d \"\$dir\"/-d \"$DISK\$dir\"}"
+restore_run="${restore_run//-L \"\$dir\"/-L \"$DISK\$dir\"}"
+boot_restore() { # RESTORE_DIR BACKUP_DIR JOB_NODE [what is mounted at /restore already]
+  local value="$1"
+  : >"$WORK/did"; : >"$WORK/restore.env"; rm -f "$WORK/refused"
+  printf '%s' "${4:-}" >"$WORK/mounts"
+  (
+    # shellcheck disable=SC2030,SC2031,SC2034,SC2329
+    {
+      BACKUP_DIR="$2" JOB_NODE="$3" LOG=/dev/null
+      log() { :; }
+      fatal() { echo "$*" >"$WORK/refused"; exit 9; }
+      get_meta() { [[ "$1" == restore-dir ]] && printf '%s\n' "$value"; }
+      mkdir() { :; }
+      chmod() { :; }
+      mountpoint() { [[ -s "$WORK/mounts" ]]; }
+      findmnt() { cat "$WORK/mounts"; }
+      mount() { echo "$*" >>"$WORK/did"; echo "$OWN" >"$WORK/mounts"; }
+    }
+    eval "$restore_run"
+  )
+}
+restore_refused() { # WHY boot_restore's arguments
+  local why="$1" rc=0
+  shift
+  boot_restore "$@" || rc=$?
+  (( rc == 9 )) || fail "restore-dir ${1@Q}, backup-dir ${2@Q}, job-node ${3@Q}: not refused"
+  grep -qF -- "$why" "$WORK/refused" || fail "refused for another reason than '$why': $(cat "$WORK/refused")"
+  [[ ! -s "$WORK/restore.env" ]] || fail "$why: merod is told of it all the same"
+}
+mkdir -p "$DISK/backup"
+restore_refused "/backup/.restore is no folder" /backup/.restore /backup ""
+touch "$DISK/backup/.restore"
+restore_refused "/backup/.restore is no folder" /backup/.restore /backup ""
+rm "$DISK/backup/.restore"
+ln -s "$WORK/dev" "$DISK/backup/.restore"
+restore_refused "/backup/.restore is no folder" /backup/.restore /backup ""
+rm "$DISK/backup/.restore"
+mkdir "$DISK/backup/.restore"
+boot_restore /backup/.restore /backup "" || fail "the folder was refused: $(cat "$WORK/refused")"
+[[ "$(cat "$WORK/did")" == "--bind -o ro,nosuid,nodev,noexec /backup/.restore /restore" ]] || fail "the folder is not mounted read-only: $(cat "$WORK/did")"
+[[ "$(cat "$WORK/restore.env")" == 'MEROD_RESTORE_FROM="/restore"' ]] || fail "merod must learn the path: $(cat "$WORK/restore.env")"
+boot_restore /backup/.restore /backup "" "$OWN" || fail "the folder, mounted already, was refused"
+[[ ! -s "$WORK/did" ]] || fail "the folder was mounted twice"
+boot_restore "" /backup "" || fail "no restore-dir must be fine"
+[[ ! -s "$WORK/did" && ! -s "$WORK/restore.env" ]] || fail "something was mounted without restore-dir"
+for bad in / /backup /backup/ /backup/.restore/ /backup/.restore/x /backup/app /backup/../mnt/data /mnt/data /restore .restore; do
+  restore_refused "must be /backup/.restore" "$bad" /backup ""
+done
+restore_refused "without 'backup-dir'" /backup/.restore "" ""
+restore_refused "a job node" /backup/.restore "" true
+restore_refused "a job node" /backup/.restore /backup true
+for other in tmpfs "$WORK/dev/sdb" "$WORK/dev/sdb[/app]" "$WORK/dev/sdd[/.restore]" "$OWN"$'\n'tmpfs; do
+  restore_refused "what is mounted at /restore is not" /backup/.restore /backup "" "$other"
+done
 
 # It runs after the data disk is settled, so that disk's own checks see it first.
 data_check=$(grep -nF 'keeps node state only on an encrypted data disk' <<<"$body" | head -1 | cut -d: -f1)

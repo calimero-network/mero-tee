@@ -66,6 +66,7 @@ ENV_WHITELIST = {
     "MEROD_KMS_DISK_EVIDENCE",  # a fixed path on /run/calimero
     "MEROD_RECOVERY_DIR",       # a fixed mount point
     "MEROD_BACKUP_DIR",         # a fixed mount point
+    "MEROD_RESTORE_FROM",       # a fixed mount point, of one folder on the backup disk
     "MEROD_BACKUP_UPLOAD_STATE",  # a fixed path on the encrypted data disk
     "MEROD_BACKUP_UPLOAD_URL",  # backup-upload-url, https://<host>, checked; only compared with that file
     "MEROD_SETTINGS",           # a fixed path on /run/calimero; outbound-hosts, checked

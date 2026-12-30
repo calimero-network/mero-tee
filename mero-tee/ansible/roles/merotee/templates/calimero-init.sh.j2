@@ -1256,8 +1256,36 @@ mount_app_disk() {
   log "The $name disk is mounted at $dir ($(df -h --output=size "$dir" 2>/dev/null | tail -1 | tr -d ' ')); merod --$name-dir writes there"
 }
 
-# Every boot, beside the TEE release: `merod run` reads MEROD_RECOVERY_DIR and
-# MEROD_BACKUP_DIR.
+# merod's `--restore-from`: a cluster that lost its disks is founded again from the
+# files its nodes uploaded, which mdma puts into one folder of the founder's backup
+# disk before that boots. Not a disk of its own: mero-kms knows the measurement of a
+# node with a data and a backup disk, not of one with a third. merod opens only what
+# this cluster's nodes sealed; how old it is, it cannot judge. Read-only, as nothing
+# may change it until every app is restored.
+mount_restore_folder() {
+  local dir="$1" disk
+  [[ "${JOB_NODE:-}" != true ]] \
+    || fatal "instance metadata 'restore-dir' is set on a job node, which founds no cluster"
+  [[ -n "$BACKUP_DIR" ]] \
+    || fatal "instance metadata 'restore-dir' is set without 'backup-dir': it is a folder of that disk"
+  [[ "$dir" == /backup/.restore ]] \
+    || fatal "instance metadata 'restore-dir' must be /backup/.restore"
+  # The host writes the disk: a link would mount another folder of this node.
+  [[ -d "$dir" && ! -L "$dir" ]] \
+    || fatal "restore-dir is set but /backup/.restore is no folder on the backup disk"
+  mkdir -p /restore
+  if ! mountpoint -q /restore; then
+    mount --bind -o ro,nosuid,nodev,noexec "$dir" /restore >>"$LOG" 2>&1 \
+      || fatal "could not mount /backup/.restore at /restore"
+  fi
+  disk="$(readlink -f /dev/disk/by-id/google-backup)"
+  [[ "$(findmnt -n -o SOURCE --mountpoint /restore || true)" == "${disk}[/.restore]" ]] \
+    || fatal "what is mounted at /restore is not /.restore of the backup disk"
+  log "/backup/.restore is mounted read-only at /restore; merod --restore-from reads there"
+}
+
+# Every boot, beside the TEE release: `merod run` reads MEROD_RECOVERY_DIR,
+# MEROD_BACKUP_DIR and MEROD_RESTORE_FROM.
 RECOVERY_DIR="$(get_meta recovery-dir | tr -d '\r\n')"
 if [[ -n "$RECOVERY_DIR" ]]; then
   mount_app_disk recovery "$RECOVERY_DIR" calimero-recov
@@ -1268,6 +1296,12 @@ BACKUP_DIR="$(get_meta backup-dir | tr -d '\r\n')"
 if [[ -n "$BACKUP_DIR" ]]; then
   mount_app_disk backup "$BACKUP_DIR" calimero-backup
   printf 'MEROD_BACKUP_DIR="%s"\n' "$(env_file_value "$BACKUP_DIR")" >> /etc/calimero/merod.env
+  chmod 0644 /etc/calimero/merod.env
+fi
+RESTORE_DIR="$(get_meta restore-dir | tr -d '\r\n')"
+if [[ -n "$RESTORE_DIR" ]]; then
+  mount_restore_folder "$RESTORE_DIR"
+  printf 'MEROD_RESTORE_FROM="/restore"\n' >> /etc/calimero/merod.env
   chmod 0644 /etc/calimero/merod.env
 fi
 
