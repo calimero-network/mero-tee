@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# calimero-backup-upload.service as systemd runs it, and calimero-init's setup.
+# calimero-backup-upload.service and calimero-backup-fetch.service as systemd runs them, and
+# calimero-init's setup.
 #
 # The unit gives the uploader an empty root with only what it needs. A typo in
 # that sandbox would leave it unable to read its key, resolve a name or keep its
 # state, or let it read merod's store and root's secrets, and a locked node has no
 # shell to find out. So systemd itself starts a unit with this sandbox and a probe
-# in place of the uploader. Then calimero-init's block runs against stub metadata.
+# in place of the uploader, and another with that of the service that brings backups back, which
+# may write to one folder of the backup disk. Then calimero-init's block runs against stub metadata.
 #
 # Needs root through sudo and a running systemd (GitHub's runners have both).
 #
@@ -15,6 +17,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 ROLE="${REPO_ROOT}/mero-tee/ansible/roles/merotee"
 UNIT="${ROLE}/files/calimero-backup-upload.service"
+FETCH_UNIT="${ROLE}/files/calimero-backup-fetch.service"
 TEMPLATE="${ROLE}/templates/calimero-init.sh.j2"
 PROBE_UNIT="calimero-backup-upload-probe"
 
@@ -24,17 +27,19 @@ WORK="$(mktemp -d)"
 DATA="${WORK}/data"
 LIB="/usr/local/lib/calimero-backup-upload-probe"
 cleanup() {
-  sudo systemctl stop "$PROBE_UNIT" 2>/dev/null || true
-  sudo rm -rf "$WORK" "$LIB" "/run/systemd/system/${PROBE_UNIT}.service"
+  sudo systemctl stop "$PROBE_UNIT" "${PROBE_UNIT}-fetch" 2>/dev/null || true
+  sudo rm -rf "$WORK" "$LIB" "/run/systemd/system/${PROBE_UNIT}.service" "/run/systemd/system/${PROBE_UNIT}-fetch.service"
   sudo systemctl daemon-reload
 }
 trap cleanup EXIT
 
 # --- the sandbox
 # As the role makes it.
-getent passwd calimero-backup >/dev/null \
-  || sudo useradd --user-group --system --shell /usr/sbin/nologin --no-create-home calimero-backup
-mkdir -p "$DATA/backup-upload" "$DATA/tls" "$DATA/merod" "$WORK/backup" "$WORK/recovery" "$WORK/root"
+for user in calimero-backup calimero-backup-fetch; do
+  getent passwd "$user" >/dev/null \
+    || sudo useradd --user-group --system --shell /usr/sbin/nologin --no-create-home "$user"
+done
+mkdir -p "$DATA/backup-upload" "$DATA/tls" "$DATA/merod" "$WORK/backup/.brought-back" "$WORK/recovery" "$WORK/root"
 openssl ecparam -name prime256v1 -genkey -noout -out "$DATA/tls/key.pem"
 echo store >"$DATA/merod/db"
 echo sealed >"$WORK/backup/file"
@@ -44,6 +49,7 @@ chmod 0700 "$DATA/backup-upload" "$WORK/backup" "$WORK/recovery"
 {
   sudo chown -R root:root "$DATA" "$WORK/backup" "$WORK/recovery"
   sudo chown calimero-backup: "$DATA/backup-upload"
+  sudo chown calimero-backup-fetch: "$WORK/backup/.brought-back"
 }
 echo 'BACKUP_UPLOAD_URL="https://github.com"' >"$WORK/env"
 sudo mkdir -p "$LIB"
@@ -67,7 +73,7 @@ etc = {"ssl", "resolv.conf", "hosts", "nsswitch.conf"}
 assert set(os.listdir("/etc")) <= etc, f"sees more of /etc: {os.listdir('/etc')}"
 assert not os.path.exists("/proc/1/environ"), "sees other users' processes"
 open(state, "w").write("kept")
-for planted in (backup + "/planted", "/planted"):
+for planted in (backup + "/planted", backup + "/.brought-back/planted", "/planted"):
     try:
         open(planted, "w")
     except OSError:
@@ -97,18 +103,57 @@ try:
 except uploader.Refused:
     print("sandbox ok")
 PY
-# The real unit, with this test's paths, the probe, and one run instead of a loop.
-sed -e "s#/mnt/data#${DATA}#g" -e "s#/run/calimero/backup-upload.env#${WORK}/env#" \
-    -e "s#/run/calimero/backup#${WORK}/backup#" -e "s#/run/calimero/uploader-root#${WORK}/root#" \
-    -e "s#/usr/local/lib/calimero/backup-upload.py#${LIB}/probe.py#" \
-    -e '/calimero-init.service/d' -e '/^Restart/d' \
-    -e "s#^\[Service\]\$#[Service]\nType=oneshot\nEnvironment=DATA=${DATA}#" "$UNIT" \
-  | sudo tee "/run/systemd/system/${PROBE_UNIT}.service" >/dev/null
-sudo systemctl daemon-reload
-sudo systemd-analyze verify "/run/systemd/system/${PROBE_UNIT}.service" || fail "systemd refuses the unit"
-sudo systemctl start "$PROBE_UNIT" \
-  || { sudo journalctl -u "$PROBE_UNIT" --no-pager | tail -20 >&2; fail "the uploader's sandbox does not work"; }
+sudo tee "$LIB/probe-fetch.py" >/dev/null <<'PY'
+import importlib.util
+import os
+import sys
+
+backup, data = os.environ["BACKUP_DIR"], os.environ["DATA"]
+assert sys.argv[1:] == ["fetch"], "not told to fetch"
+assert os.getuid() != 0, "runs as root"
+assert open(backup + "/file").read() == "sealed\n", "cannot see which backups are there"
+assert not os.path.exists(data), "sees the data disk"
+assert os.listdir(os.path.dirname(backup)) == ["backup"], "sees another disk"
+os.mkdir(backup + "/.brought-back/r-1")
+open(backup + "/.brought-back/r-1/file", "w").write("back")
+for planted in (backup + "/planted", backup + "/file", "/planted"):
+    try:
+        open(planted, "a")
+    except OSError:
+        continue
+    raise SystemExit(f"can write {planted}")
+try:
+    os.rename(backup + "/.brought-back/r-1/file", backup + "/moved")
+except OSError:
+    pass
+else:
+    raise SystemExit("can move a file into the backups")
+spec = importlib.util.spec_from_file_location("uploader", os.path.dirname(__file__) + "/uploader.py")
+uploader = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(uploader)
+fetcher = uploader.Fetcher(backup, uploader.Mdma(os.environ["BACKUP_UPLOAD_URL"], os.environ["NODE_KEY_FILE"]))
+# As in the uploader's probe: only a server that was reached refuses.
+try:
+    fetcher.ask()
+except (uploader.Refused, uploader.RouteUnknown):
+    print("sandbox ok")
+PY
+probe() { # UNIT PROBE PROBE_UNIT: the real unit, with this test's paths, the probe, and one run instead of a loop
+  sed -e "s#/mnt/data#${DATA}#g" -e "s#/run/calimero/backup-upload.env#${WORK}/env#" \
+      -e "s#/run/calimero/backup#${WORK}/backup#" -e "s#/run/calimero/uploader-root#${WORK}/root#" \
+      -e "s#/usr/local/lib/calimero/backup-upload.py#${LIB}/$2#" \
+      -e '/calimero-init.service/d' -e '/^Restart/d' \
+      -e "s#^\[Service\]\$#[Service]\nType=oneshot\nEnvironment=DATA=${DATA}#" "$1" \
+    | sudo tee "/run/systemd/system/$3.service" >/dev/null
+  sudo systemctl daemon-reload
+  sudo systemd-analyze verify "/run/systemd/system/$3.service" || fail "systemd refuses $1"
+  sudo systemctl start "$3" \
+    || { sudo journalctl -u "$3" --no-pager | tail -20 >&2; fail "the sandbox of $1 does not work"; }
+}
+probe "$UNIT" probe.py "$PROBE_UNIT"
 [[ "$(sudo cat "$DATA/backup-upload/state.json")" == kept ]] || fail "its state was not kept"
+probe "$FETCH_UNIT" probe-fetch.py "${PROBE_UNIT}-fetch"
+[[ "$(sudo cat "$WORK/backup/.brought-back/r-1/file")" == back ]] || fail "what was brought back is not on the disk"
 
 # --- calimero-init's block
 block="$(sed -n '/^BACKUP_UPLOAD_URL=/,/^fi$/p' "$TEMPLATE")"
@@ -138,7 +183,9 @@ boot_again() { # URL BACKUP_DIR, on what the last boot left
     eval "${block//\/etc\/calimero/$WORK/init}"
   ) 2>/dev/null
 }
-run_block "https://manager.example.test" /backup || fail "a good URL was refused"
+DIR="$WORK/disk"
+mkdir "$DIR"
+run_block "https://manager.example.test" "$DIR" || fail "a good URL was refused"
 [[ "$(cat "$WORK/init/backup-upload.env")" == 'BACKUP_UPLOAD_URL="https://manager.example.test"' ]] \
   || fail "the env file is not what the unit reads"
 state="$(sed -n "s#^Environment=STATE_FILE=/mnt/data#${WORK}/init#p" "$UNIT")"
@@ -146,12 +193,28 @@ state="$(sed -n "s#^Environment=STATE_FILE=/mnt/data#${WORK}/init#p" "$UNIT")"
 [[ "$(cat "$WORK/init/merod.env")" == "MEROD_BACKUP_UPLOAD_STATE=\"${state}\"
 MEROD_$(cat "$WORK/init/backup-upload.env")" ]] \
   || fail "merod is not told where the uploader keeps its state, and the same URL"
-[[ "$(cat "$WORK/init/did")" == "mount --bind /backup $WORK/init/backup
-chown -R calimero-backup: $WORK/init/backup-upload" ]] || fail "the uploader is not given its disk and state"
+[[ "$(cat "$WORK/init/did")" == "mount --bind $DIR $WORK/init/backup
+chown -Rh calimero-backup-fetch: $DIR/.brought-back
+chown -R calimero-backup: $WORK/init/backup-upload" ]] || fail "the units are not given their disk, folder and state"
+[[ -n "$(find "$DIR/.brought-back" -maxdepth 0 -type d -perm 0700)" ]] || fail "others may read what is brought back"
+touch "$DIR/.brought-back/kept"
+boot_again "https://manager.example.test" "$DIR"
+[[ -e "$DIR/.brought-back/kept" ]] || fail "a boot removed what was brought back"
+# The host can plant anything on that disk.
+rm -r "$DIR/.brought-back"
+mkdir "$WORK/planted"
+touch "$WORK/planted/stays"
+for planted in "ln -s $WORK/planted" "ln -s /nowhere" "touch"; do
+  $planted "$DIR/.brought-back"
+  boot_again "https://manager.example.test" "$DIR" || fail "$planted: the boot stopped"
+  [[ -d "$DIR/.brought-back" && ! -L "$DIR/.brought-back" ]] || fail "$planted: it stayed"
+  rm -r "$DIR/.brought-back"
+done
+[[ -e "$WORK/planted/stays" ]] || fail "what a planted link names went"
 # The list merod goes by stays only while it is of this URL and this disk.
 list_after() { # WHAT, "kept" or "removed"
   local now=removed
-  boot_again "https://manager.example.test" /backup || fail "$1: the boot stopped"
+  boot_again "https://manager.example.test" "$DIR" || fail "$1: the boot stopped"
   [[ ! -e "$state" ]] || now=kept
   [[ "$now" == "$2" ]] || fail "$1: the list was $now"
 }
@@ -204,13 +267,17 @@ wait $! || exit 1
 list_after "a list larger than merod reads" removed
 run_block "https://manager.example.test" /unmountable && fail "went on without the backup disk"
 [[ -d "$WORK/init/uploader-root" ]] || fail "no root for the uploader"
-run_block "" /backup || fail "no URL must be fine"
+mkdir -p "$DIR/.brought-back/r-1"
+run_block "" "$DIR" || fail "no URL must be fine"
+[[ ! -e "$DIR/.brought-back" ]] || fail "what was brought back stays though nothing would remove it"
+run_block "" "" || fail "neither setting must be fine"
 [[ ! -e "$WORK/init/backup-upload.env" ]] || fail "configured without a URL"
 [[ ! -e "$WORK/init/merod.env" ]] || fail "merod is told of a state nothing writes"
 run_block "https://manager.example.test" "" && fail "accepted without backup-dir"
 for bad in "http://manager.example.test" "https://a.test/path" $'https://a.test"\nX="1' "https://u@a.test"; do
-  run_block "$bad" /backup && fail "accepted the URL ${bad@Q}"
+  run_block "$bad" "$DIR" && fail "accepted the URL ${bad@Q}"
 done
-grep -qF 'systemctl start --no-block calimero-backup-upload' "$TEMPLATE" || fail "calimero-init never starts it"
+grep -qF 'systemctl start --no-block calimero-backup-upload calimero-backup-fetch' "$TEMPLATE" \
+  || fail "calimero-init never starts them"
 
-echo "OK: the uploader runs in its sandbox and only where both settings are present"
+echo "OK: both services run in their sandbox and only where both settings are present"

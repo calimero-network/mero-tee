@@ -197,6 +197,23 @@
     group: root
     mode: "0644"
 
+# The same program the other way round. A user of its own, as only this one may write to the
+# backup disk, and only to one folder there.
+- name: Create the user that brings backups back
+  user:
+    name: calimero-backup-fetch
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+
+- name: Create calimero-backup-fetch systemd service
+  copy:
+    src: calimero-backup-fetch.service
+    dest: /etc/systemd/system/calimero-backup-fetch.service
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Ensure traefik starts after calimero-init
   file:
     path: /etc/systemd/system/traefik.service.d

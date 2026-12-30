@@ -1325,6 +1325,12 @@ if [[ -n "$BACKUP_UPLOAD_URL" ]]; then
   mkdir -p /run/calimero/backup /run/calimero/uploader-root
   mountpoint -q /run/calimero/backup || mount --bind "$BACKUP_DIR" /run/calimero/backup \
     || fatal "could not bind the backup disk for calimero-backup-upload"
+  # calimero-backup-fetch.service may write here only. The host can plant a link on that disk.
+  BROUGHT_BACK="$BACKUP_DIR/.brought-back"
+  [[ -d "$BROUGHT_BACK" && ! -L "$BROUGHT_BACK" ]] || rm -rf "$BROUGHT_BACK"
+  mkdir -p "$BROUGHT_BACK"
+  chmod 0700 "$BROUGHT_BACK"
+  chown -Rh calimero-backup-fetch: "$BROUGHT_BACK"
   mkdir -p "$DATA_MOUNT/backup-upload"
   chmod 0700 "$DATA_MOUNT/backup-upload"
   # merod removes an old backup once this list, of this URL and this disk, names it.
@@ -1345,6 +1351,8 @@ if [[ -n "$BACKUP_UPLOAD_URL" ]]; then
   # The very value the uploader notes in that list: merod goes by a list of this URL only.
   printf 'MEROD_BACKUP_UPLOAD_URL="%s"\n' "$BACKUP_UPLOAD_URL" >> /etc/calimero/merod.env
   chmod 0644 /etc/calimero/merod.env
+elif [[ -n "$BACKUP_DIR" ]]; then
+  rm -rf "$BACKUP_DIR/.brought-back" # nothing else would remove it now
 fi
 
 
@@ -2030,8 +2038,8 @@ if [[ "$MEROD_READY" == true ]]; then
   systemctl start --no-block merod traefik calimero-tls-cert calimero-tls-cert-custom
   log "Queued non-blocking start for merod, traefik, calimero-tls-cert and calimero-tls-cert-custom"
   if [[ -n "$BACKUP_UPLOAD_URL" ]]; then
-    systemctl start --no-block calimero-backup-upload
-    log "Queued non-blocking start for calimero-backup-upload"
+    systemctl start --no-block calimero-backup-upload calimero-backup-fetch
+    log "Queued non-blocking start for calimero-backup-upload and calimero-backup-fetch"
   fi
 else
   systemctl enable traefik calimero-tls-cert calimero-tls-cert-custom

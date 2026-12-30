@@ -375,6 +375,30 @@ cannot notice a file the host hides from the node or removes before the helper
 first saw it, nor that merod stopped writing backups while the disk has space.
 Neither the host nor mdma can read a sealed file.
 
+#### Bringing copies back
+
+To restore an app to a minute the node's own disk no longer covers, `calimero-backup-fetch.service` brings the files of that minute back.
+It is the same program, started with `fetch`, and runs wherever the uploader does.
+
+1. Once a minute it asks mdma, in a request signed like the uploader's, whether something is to come back.
+   mdma names a request, an app, a minute and how many tars there are, and gives short-lived links to read them.
+   An mdma that does not know the question changes nothing.
+2. It first reads only the tars' lists of contents.
+   Of the app it takes the newest two full copies from before the end of the minute, and the packs of `pieces/` from a day before the older one to a day after the minute.
+   Asked for the bytes of the app's files, it takes those of `{app}/segments/` that the node's own backup disk lacks.
+   It never takes `cluster-key/`, `code/`, `system/`, `session-*` or `tenant-*`.
+3. It stops, and removes what it has, when a tar is missing, of another size, not whole, not the one with that SHA-256, or holds anything but plain files, and when less than 25% of the backup disk would stay free.
+4. The files go to `/backup/.brought-back/{request}/`, laid out as a backup directory.
+   One gets its name there only once its whole tar was checked, so after a crash the rest is fetched and nothing twice.
+   `state.json` or `files.json` there is written last and says that everything asked for is there.
+5. The folder goes once mdma no longer names the request, and after 3 days without an answer from mdma.
+   `calimero-init` removes it when `backup-upload-url` is not set any more.
+
+Links lead to `storage.googleapis.com` over https only, and no redirect is followed.
+The service sees the backup disk read-only but for that one folder, and nothing of the data disk but its key.
+Names with a dot are neither uploaded nor taken for the node's own backups.
+What comes back proves nothing by itself: merod opens every file under the cluster's key.
+
 To get backups back from the bucket, follow "Runbook: get a cluster's backups
 back from the bucket" in mdma's `K8S-DEPLOYMENT.md`.
 
