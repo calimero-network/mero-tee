@@ -257,6 +257,24 @@ merod writes each app's snapshot there sealed under the cluster key, so a backup
 opens and restores only on a node that holds this cluster's key (core:
 `calimero_node::backup`).
 
+#### A cluster founded again from its backups
+
+When a cluster lost its disks, its first new node founds it again from the files the old nodes uploaded (core: [Found a cluster again from its backups](https://calimero-network.github.io/core/operate/runbooks/#found-a-cluster-again-from-its-backups)).
+They are put into the folder `.restore` of that node's backup disk before its first boot, and the node carries **`restore-dir`** metadata.
+`calimero-init` mounts the folder read-only and without following links at `/restore` on every boot and writes `MEROD_RESTORE_FROM` to `merod.env`, so `merod run` gets `--restore-from`.
+The node's own backups go beside the folder: merod and the upload helper skip names that start with `.`.
+
+| Metadata key | Value | When absent |
+| --- | --- | --- |
+| `restore-dir` | `/backup/.restore`; anything else stops the boot. Refused on a job node, without `backup-dir`, when the folder is missing or a link, and when something else is mounted at `/restore`. | merod founds no cluster from backups. The first boot stops if the disk holds `/backup/.restore` all the same. |
+
+- The files are not on a disk of their own, because RTMR0 covers a VM's disks: a release measures a node with a data disk and one with a data and a backup disk, and mero-kms gives a node with a third disk no key.
+- merod needs the folder until every app is restored. Then remove the metadata first and the folder after it.
+- The files share the disk with the node's own backups. Below 15% free, merod copies no more app files and log packs there, while full copies go on down to 5% and state backups beyond it. Size the disk for the old files and the new backups together.
+- Give every new node an id the cluster never used: mero-kms may still hold a rollback counter for an old id, and merod then refuses the empty disk.
+- Whoever sets the metadata and holds old backups of the cluster can found it again from them, without a signature by the operator. That brings back members and sessions removed since.
+- merod founds only on `bootstrap=true` and an empty data disk, and only from files sealed under this cluster's key. It does not know whether a newer backup exists. A merod whose `/health` has [`foundedAgain`](https://calimero-network.github.io/core/operate/security/#a-cluster-founded-again) tells there that the cluster was founded again, and when that backup was written.
+
 #### Copies off the machine
 
 With **`backup-upload-url`** set too, `calimero-backup-upload.service`

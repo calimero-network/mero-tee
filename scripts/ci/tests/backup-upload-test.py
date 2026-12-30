@@ -212,6 +212,7 @@ class WhatLeaves(Case):
         self.put("half.tmp")
         self.put(".hidden")
         self.put(".dir/file")
+        self.put(".restore/app/00000000000000000001.5.s.snap")  # a founding's old files, uploaded before
         self.put("fresh", age=0)
         secret = self.home / "secret"
         secret.write_bytes(b"plain")
