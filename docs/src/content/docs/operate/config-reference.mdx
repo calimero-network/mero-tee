@@ -292,9 +292,15 @@ files to a bucket. The node holds no cloud credential:
 3. A file counts as uploaded only once the bucket's answer matches and mdma has
    read the object back. Until then it is retried, also across restarts; merod
    never waits for it.
-4. Every state backup still in the directory is uploaded again after 9 days, so the
-   bucket's 45-day expiry never takes the only copy of one merod wrote once. A
-   node given another mdma or bucket uploads everything to it from the start.
+4. The bucket's 45-day expiry never takes the only copy of a state backup merod
+   wrote once: while a file is still in the directory, the node asks mdma after 8
+   days to have the bucket keep its tar for 45 days from then, and moves the time
+   of its files in `state.json` on. A file whose tar cannot be kept (mdma refuses
+   or does not answer, the bucket lost it, or less than half of it is still
+   there) is uploaded again after 9 days, or at once if the tar is lost. Which tar
+   holds which file is in `states.db` beside `state.json`; without it, files are
+   uploaded once more. A node given another mdma or bucket uploads everything to
+   it from the start.
 5. What is uploaded is kept in `/mnt/data/backup-upload/state.json`. Its path is
    written to `merod.env` as `MEROD_BACKUP_UPLOAD_STATE`, so that a merod that
    removes old backups removes only files listed there. `MEROD_BACKUP_UPLOAD_URL`

@@ -48,6 +48,8 @@ class Cloud:
         self.last_issued = 0
         self.renewed, self.gone = [], set()  # objects, one list for each request; those the bucket lost
         self.refused = set()  # objects the bucket does not keep for longer
+        self.old = False  # mdma from before it had state backups kept for longer
+        self.kept = {}  # {object: until when}
         self.link = None  # answered to a request for a link, instead of one
         cloud = self
 
@@ -84,8 +86,11 @@ class Cloud:
                     if not 1 <= len(said["objects"]) <= 16:
                         return self.answer(422, b"{}")
                     cloud.renewed.append(said["objects"])
-                    gone = [name for name in said["objects"] if name in cloud.gone]
-                    return self.answer(200, json.dumps({"gone": gone, "failed": [n for n in said["objects"] if n in cloud.refused]}).encode())
+                    gone = [name for name in said["objects"] if name in cloud.gone or cloud.old and not name.startswith("parts/")]
+                    failed = [name for name in said["objects"] if name in cloud.refused]
+                    kept = set(said["objects"]) - set(gone) - set(failed)
+                    cloud.kept |= dict.fromkeys(kept, time.time() + BUCKET_DAYS * 86400)
+                    return self.answer(200, json.dumps({"gone": gone, "failed": failed}).encode())
                 claim = said["uploaded"]
                 if claim and claim["object"] in cloud.never:
                     return self.answer(cloud.never[claim["object"]], b"{}")
@@ -114,7 +119,7 @@ class Cloud:
                 assert self.headers["x-goog-content-length-range"] == f"{size},{size}"
                 if name in cloud.objects:
                     return self.answer(412)
-                cloud.objects[name] = body
+                cloud.objects[name], cloud.kept[name] = body, time.time() + BUCKET_DAYS * 86400
                 if "after-put" in cloud.fail:
                     self.close_connection = True
                     return None
@@ -136,6 +141,10 @@ class Cloud:
                 ["openssl", "dgst", "-sha256", "-verify", f"{folder}/key", "-keyform", "DER", "-signature", f"{folder}/sig"],
                 input=b" " * 64 + b"calimero.node-backup.v1\n" + body, check=True, stdout=subprocess.DEVNULL,
             )
+
+    def holding(self, path):
+        """The objects `path` is in."""
+        return [name for name, body in self.objects.items() if path in tarfile.open(fileobj=io.BytesIO(body)).getnames()]
 
     def members(self):
         """Every (path, content) in the bucket, one entry per object it is in."""
@@ -1278,7 +1287,7 @@ class FileParts(Case):
     def test_one_upload_that_cannot_be_noted_does_not_hold_up_state_backups(self):
         self.parts(1)
         up = self.uploader()
-        with mock.patch.object(m.PartList, "add", side_effect=m.Failed("state-unwritable")):
+        with mock.patch.object(m.TarList, "add", side_effect=m.Failed("state-unwritable")):
             self.assertEqual(self.run_pass(up), "state-unwritable")
             self.snapshot("1")
             self.assertEqual(self.run_pass(up), "state-unwritable")
@@ -1319,8 +1328,8 @@ class FileParts(Case):
         self.assertEqual(self.paths(), [])
 
 
-class Renewal(Case):
-    """The bucket keeps a tar of parts for 45 days from its last renewal, so its bytes are sent once."""
+class Shifted(Case):
+    """The program's clock is `ahead` seconds."""
 
     def setUp(self):
         super().setUp()
@@ -1329,15 +1338,235 @@ class Renewal(Case):
             patch = mock.patch.object(m.time, name, clock)
             patch.start()
             self.addCleanup(patch.stop)
+
+    def days(self, count):
+        self.ahead += count * 86400
+
+
+class SentOnce(Shifted):
+    """State backups over 30 days, as merod keeps them: a full copy is replaced after a week and goes, with the packs
+    before the next one, a week later. The newest copy of an app stays as long as it is that."""
+
+    COPY, PACK = 40_000, 2_000
+
+    def copy(self, app, day):
+        for suffix, size in ((".snap", self.COPY), (".snap.manifest", 10)):
+            self.put(f"{app}/{day:020}{suffix}", b"x" * size)
+
+    def sent(self, busy):
+        """The bytes sent over 30 days and those written, checking each day what merod may delete."""
+        up, written, deleted_on = self.uploader(), 0, {}
+        for day in range(30):
+            if day == 0 or (busy and day % 7 == 0):
+                self.copy("app", day)
+                written += self.COPY
+            if busy:
+                self.put(f"pieces/{day}", b"x" * self.PACK)
+                written += self.PACK
+            self.assertIsNone(self.run_pass(up))
+            self.assertIsNone(self.run_pass(up))
+            done = json.loads((self.home / "state.json").read_text())["done"]
+            there = {str(file.relative_to(self.root)) for file in self.root.rglob("*") if file.is_file()}
+            self.assertEqual(done.keys(), there)
+            for path, (_, _, at) in done.items():
+                self.assertLessEqual(time.time() - at, 9 * 86400)
+                kept = max(self.cloud.kept[name] for name in self.cloud.holding(path))
+                self.assertGreaterEqual(kept, at + BUCKET_DAYS * 86400 - 5)
+            first = (day // 7 - 1) * 7  # the older of the two copies there are
+            for file in list(self.root.rglob("*")) if busy and day % 7 == 0 and day else []:
+                if file.is_file() and int(file.name.split(".")[0]) < first:
+                    file.unlink()
+            self.days(1)
+        return sum(len(content) for path, content in self.cloud.members()), written
+
+    def test_an_idle_apps_copy(self):
+        sent, written = self.sent(busy=False)
+        self.assertEqual(sent, written + 10)
+
+    def test_a_busy_app(self):
+        sent, written = self.sent(busy=True)
+        self.assertLessEqual(sent, 1.1 * written)
+
+
+class StatesKept(Shifted):
+    """The tar of a state backup that is still there is kept for longer. What cannot be is sent again."""
+
+    def setUp(self):
+        super().setUp()
+        for path in ("app/a", "app/b"):
+            self.put(path, b"x" * 5000)
+        self.up = self.uploader()
+        self.assertIsNone(self.run_pass(self.up))
+        self.tar = next(iter(self.cloud.objects))
+
+    def done(self):
+        return json.loads((self.home / "state.json").read_text())["done"]
+
+    def test_only_once_it_is_time_and_also_after_a_restart(self):
+        self.days(7.9)
+        self.assertIsNone(self.run_pass(self.up))
+        self.assertEqual(self.cloud.renewed, [])
+        self.days(-7.9)
+        for _ in range(20):
+            self.days(8)
+            self.assertIsNone(self.run_pass())
+            self.assertIsNone(self.run_pass())
+            self.assertAlmostEqual(self.done()["app/a"][2], time.time(), delta=60)
+        self.assertEqual((self.cloud.renewed, self.cloud.puts), ([[self.tar]] * 20, 1))
+
+    def test_an_mdma_that_keeps_only_parts_has_them_sent_again(self):
+        self.cloud.old = True
+        for _ in range(3):
+            self.days(8)
+            for _ in range(2):
+                self.assertIsNone(self.run_pass(self.up))
+            self.assertAlmostEqual(self.done()["app/a"][2], time.time(), delta=60)
+        self.assertEqual(self.cloud.puts, 4)
+
+    def test_merod_goes_by_no_file_the_bucket_lost(self):
+        self.cloud.gone.add(self.tar)
+        self.cloud.fail["uploads"] = 503
+        self.days(8)
+        self.run_pass(self.up)
+        self.assertEqual(self.done(), {})
+        self.cloud.fail.clear()
+        self.assertIsNone(self.run_pass(self.up))
+        self.assertEqual(self.done().keys(), {"app/a", "app/b"})
+        self.assertEqual(self.cloud.puts, 2)
+
+    def test_nor_when_that_cannot_be_written(self):
+        self.cloud.gone.add(self.tar)
+        self.days(8)
+        with mock.patch.object(m.Uploader, "save", side_effect=m.Failed("state-unwritable")):
+            self.run_pass(self.up)
+        self.assertFalse((self.home / "state.json").exists())
+
+    def test_what_is_refused_or_unanswered_is_no_error_and_is_sent_again_in_time(self):
+        for refuse in (lambda: self.cloud.refused.add(self.tar), lambda: self.cloud.fail.update(renew=503)):
+            puts, sent = self.cloud.puts, self.done()["app/a"][2]
+            refuse()
+            self.days(8)
+            self.assertIsNone(self.run_pass(self.up))
+            self.assertEqual((self.cloud.puts, self.done()["app/a"][2]), (puts, sent))
+            self.days(1)
+            self.assertIsNone(self.run_pass(self.up))
+            self.assertEqual(self.cloud.puts, puts + 1)
+
+    def test_one_that_is_refused_is_asked_for_once_a_pass_and_keeps_no_other_from_it(self):
+        self.put("app/c", b"x" * 5000)
+        self.assertIsNone(self.run_pass(self.up))
+        other = list(self.cloud.objects)[-1]
+        self.cloud.refused.add(self.tar)
+        self.days(8)
+        with mock.patch.object(m, "RENEW_OBJECTS", 1):
+            for _ in range(2):
+                self.assertIsNone(self.run_pass(self.up))
+        self.assertEqual(self.cloud.renewed, [[self.tar], [other], [self.tar]])
+
+    def test_each_tar_has_its_own_time(self):
+        self.days(4)
+        self.put("app/c", b"x" * 5000)
+        self.assertIsNone(self.run_pass(self.up))
+        for _ in range(3):
+            self.days(4)
+            self.assertIsNone(self.run_pass(self.up))
+        other = list(self.cloud.objects)[-1]
+        self.assertEqual(self.cloud.renewed, [[self.tar], [other], [self.tar]])
+
+    def test_a_surprise_ends_nothing_else(self):
+        self.days(8)
+        self.put("app/c")
+        with mock.patch.object(m.Mdma, "renew", side_effect=ValueError):
+            self.assertIsNone(self.run_pass(self.up))
+        self.assertIn("app/c", self.paths())
+
+    def test_it_goes_on_while_nothing_new_can_leave(self):
+        self.put("app/c")
+        self.days(8)
+        self.cloud.fail["uploads"] = 503
+        self.assertEqual(self.run_pass(self.up), "mdma-refused")
+        self.assertEqual(self.cloud.renewed, [[self.tar]])
+        with mock.patch.object(m.Uploader, "look", side_effect=ValueError):
+            self.days(8)
+            self.assertEqual(self.run_pass(self.up), "internal")
+        self.assertEqual(self.cloud.renewed, [[self.tar]] * 2)
+
+    def test_of_a_tar_of_which_little_is_there_the_rest_goes_into_a_new_one(self):
+        for n in range(3):
+            self.put(f"app/{n}", b"x" * 5000)
+        self.assertIsNone(self.run_pass(self.up))
+        for path in ("app/a", "app/0", "app/1"):  # half of the first is left, a third of the second
+            (self.root / path).unlink()
+        self.days(8)
+        self.assertIsNone(self.run_pass(self.up))
+        self.assertEqual((self.cloud.renewed, self.cloud.puts), ([[self.tar]], 2))
+        self.days(1)
+        self.assertIsNone(self.run_pass(self.up))
+        self.assertIsNone(self.run_pass(self.up))
+        self.assertEqual((self.cloud.puts, self.paths().count("app/2"), self.paths().count("app/b")), (3, 2, 1))
+
+    def test_a_file_put_back_since_is_sent_again(self):
+        """merod does not count it as uploaded, and what is there now may be something else."""
+        info = (self.root / "app/a").stat()
+        with mock.patch.object(m, "written", lambda i: int(time.time()) if i.st_ino == info.st_ino else 1):
+            self.days(8)
+            self.assertIsNone(self.run_pass(self.up))
+        self.assertLess(self.done()["app/a"][2], time.time() - 7 * 86400)
+        self.assertAlmostEqual(self.done()["app/b"][2], time.time(), delta=60)
+        self.days(1)
+        self.assertIsNone(self.run_pass(self.up))
+        self.assertEqual((self.paths().count("app/a"), self.paths().count("app/b")), (2, 1))
+
+    def test_a_tar_says_nothing_of_a_newer_version_of_its_file(self):
+        self.put("app/a", b"new")
+        with mock.patch.object(m.TarList, "add", side_effect=m.Failed("state-unwritable")):
+            self.assertIsNone(self.run_pass(self.up))  # it is uploaded, and only that is not listed
+        sent = self.done()["app/a"]
+        self.days(8)
+        self.run_pass(self.up)
+        self.assertEqual(self.done()["app/a"], sent)
+
+    def test_a_lost_list_has_them_sent_once_more(self):
+        (self.home / "states.db").unlink()
+        up = self.uploader()
+        self.days(9)
+        self.assertIsNone(self.run_pass(up))
+        self.days(8)
+        self.assertIsNone(self.run_pass(up))
+        self.assertEqual((self.cloud.puts, len(self.cloud.renewed)), (2, 1))
+
+    def test_the_list_is_emptied_for_another_bucket(self):
+        self.cloud.bucket = "new"
+        self.assertIsNone(self.run_pass(self.up))
+        self.assertIsNone(self.run_pass(self.up))
+        self.days(8)
+        self.assertIsNone(self.run_pass(self.up))
+        self.assertEqual(self.cloud.renewed, [[list(self.cloud.objects)[-1]]])
+
+    def test_mdma_hears_of_no_renewed_part_for_them(self):
+        self.days(8)
+        self.assertIsNone(self.run_pass(self.up))
+        self.assertIsNone(self.cloud.reports[-1]["partsRenewedAt"])
+
+    def test_after_a_crash_before_it_was_noted_it_is_asked_for_again(self):
+        self.days(8)
+        with mock.patch.object(m.TarList, "renewed", side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.run_pass(self.up)
+        self.assertIsNone(self.run_pass())
+        self.assertEqual((len(self.cloud.renewed), self.cloud.puts), (2, 1))
+
+
+class Renewal(Shifted):
+    """The bucket keeps a tar of parts for 45 days from its last renewal, so its bytes are sent once."""
+
+    def setUp(self):
+        super().setUp()
         for n in range(4):
             self.put(f"app/segments/{n}", b"x" * 100, age=7200)
         self.up = self.uploader()
         self.assertIsNone(self.run_pass(self.up))
         self.tar = next(iter(self.cloud.objects))
         self.assertTrue(self.tar.startswith("parts/"))
-
-    def days(self, count):
-        self.ahead += count * 86400
 
     def saved(self):
         return json.loads((self.home / "state.json").read_text())["parts"]
@@ -1587,7 +1816,7 @@ class Renewal(Case):
 
     def test_a_list_that_cannot_be_read_does_not_stop_the_reports(self):
         self.run_pass(self.up)
-        with mock.patch.object(m.PartList, "_run", side_effect=m.Failed("state-unwritable")):
+        with mock.patch.object(m.TarList, "_run", side_effect=m.Failed("state-unwritable")):
             self.assertEqual(self.run_pass(self.up), "state-unwritable")
         self.assertIsNotNone(self.cloud.reports[-1]["partsRenewedAt"])
 
@@ -1865,7 +2094,7 @@ class Renewal(Case):
 
     def test_a_lost_tar_that_could_not_be_noted_is_not_told_as_kept(self):
         for broken in (mock.patch.object(m.Uploader, "keep_before", side_effect=m.Failed("state-unwritable")),
-                       mock.patch.object(m.PartList, "renewed", side_effect=m.Failed("state-unwritable"))):
+                       mock.patch.object(m.TarList, "renewed", side_effect=m.Failed("state-unwritable"))):
             self.setUp()
             self.run_pass(self.up)
             self.days(1)
