@@ -19,8 +19,9 @@
 #     MEROD_METRICS_LISTEN; nothing else in mero-tee/ writes one;
 #   * the merod.service unit (roles/merotee/tasks/main.yml) has only the
 #     whitelisted directives, Environment= only MEROD_LISTEN and
-#     MEROD_METRICS_LISTEN on loopback, EnvironmentFile= only merod.env, and
-#     ExecStart= takes no flags beyond --home, --node and `run`.
+#     MEROD_METRICS_LISTEN on loopback and MEROD_RECORDS_ON_DISK=true,
+#     EnvironmentFile= only merod.env, and ExecStart= takes no flags beyond
+#     --home, --node and `run`.
 #
 # The checker is then run against mutated copies (a new key, an echo, a new
 # Environment= or ExecStartPre=, a new drop-in), each of which must fail, so a
@@ -84,7 +85,11 @@ UNIT_DIRECTIVES = {
     "Service": {"EnvironmentFile", "Environment", "ExecStart", "Restart", "LimitCORE", "LimitNOFILE"},
     "Install": {"WantedBy"},
 }
-UNIT_ENVIRONMENT = {"MEROD_LISTEN=127.0.0.1:2528", "MEROD_METRICS_LISTEN=127.0.0.1:9464"}
+UNIT_ENVIRONMENT = {
+    "MEROD_LISTEN=127.0.0.1:2528",
+    "MEROD_METRICS_LISTEN=127.0.0.1:9464",
+    "MEROD_RECORDS_ON_DISK=true",
+}
 UNIT_ENVIRONMENT_FILE = "-/etc/calimero/merod.env"
 UNIT_LIMITS = {"LimitNOFILE": "524288", "LimitCORE": "0"}
 UNIT_EXEC_START = "/usr/local/bin/merod --home /mnt/data/merod --node default run"
