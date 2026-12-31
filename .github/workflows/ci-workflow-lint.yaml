@@ -266,6 +266,15 @@ jobs:
         shell: bash
         run: scripts/ci/tests/merod-env-whitelist-test.sh
 
+      # A preload whose file is missing is ignored, and merod starts with glibc's allocator.
+      # Runs the baked merod with the unit's setting and looks for the library in the process.
+      - name: Check merod runs with jemalloc
+        id: merod_jemalloc_test
+        shell: bash
+        run: |
+          sudo apt-get install -y libjemalloc2
+          scripts/ci/tests/merod-jemalloc-test.sh
+
       - name: Check outbound-hosts becomes merod's [outbound] settings
         id: outbound_settings_test
         shell: bash
@@ -550,6 +559,7 @@ jobs:
             --checks-line "- backups copied off the node whole and once, and back whole: ${{ steps.backup_upload_test.outcome }}" \
             --checks-line "- merod 1.0 configured from metadata, keyed by the KMS: ${{ steps.store_encryption_test.outcome }}" \
             --checks-line "- merod.env and merod.service carry only whitelisted keys: ${{ steps.merod_env_whitelist_test.outcome }}" \
+            --checks-line "- merod runs with jemalloc: ${{ steps.merod_jemalloc_test.outcome }}" \
             --checks-line "- outbound-hosts becomes merod's [outbound] settings: ${{ steps.outbound_settings_test.outcome }}" \
             --checks-line "- merod help probes do not race grep -q under pipefail: ${{ steps.help_probe_test.outcome }}" \
             --checks-line "- data disk encrypted, never reformatted: ${{ steps.disk_encryption_test.outcome }}" \
