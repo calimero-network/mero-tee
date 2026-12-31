@@ -19,7 +19,8 @@
 #     MEROD_METRICS_LISTEN; nothing else in mero-tee/ writes one;
 #   * the merod.service unit (roles/merotee/tasks/main.yml) has only the
 #     whitelisted directives, Environment= only MEROD_LISTEN and
-#     MEROD_METRICS_LISTEN on loopback and MEROD_RECORDS_ON_DISK=true,
+#     MEROD_METRICS_LISTEN on loopback, MEROD_RECORDS_ON_DISK=true and
+#     LD_PRELOAD of the image's jemalloc,
 #     EnvironmentFile= only merod.env, and ExecStart= takes no flags beyond
 #     --home, --node and `run`.
 #
@@ -89,6 +90,7 @@ UNIT_ENVIRONMENT = {
     "MEROD_LISTEN=127.0.0.1:2528",
     "MEROD_METRICS_LISTEN=127.0.0.1:9464",
     "MEROD_RECORDS_ON_DISK=true",
+    "LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2",
 }
 UNIT_ENVIRONMENT_FILE = "-/etc/calimero/merod.env"
 UNIT_LIMITS = {"LimitNOFILE": "524288", "LimitCORE": "0"}
@@ -327,6 +329,9 @@ mutate set-environment template \
 mutate unit-environment tasks \
   "s.replace('Environment=MEROD_LISTEN=127.0.0.1:2528', 'Environment=MEROD_LISTEN=0.0.0.0:2528', 1)" \
   "Environment=MEROD_LISTEN=0.0.0.0:2528 is not whitelisted"
+mutate unit-preload tasks \
+  "s.replace('/usr/lib/x86_64-linux-gnu/libjemalloc.so.2', '/mnt/data/lib.so', 1)" \
+  "Environment=LD_PRELOAD=/mnt/data/lib.so is not whitelisted"
 mutate unit-exec-start-pre tasks \
   "s.replace('        ExecStart=/usr/local/bin/merod', '        ExecStartPre=/bin/true\\n        ExecStart=/usr/local/bin/merod', 1)" \
   "ExecStartPre= is not whitelisted"
