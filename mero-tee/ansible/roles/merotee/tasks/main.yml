@@ -21,6 +21,12 @@
 # The rule and helper themselves are installed in the playbook's post_tasks,
 # AFTER merod-lockdown: see the note there.
 
+# merod.service preloads it.
+- name: Install jemalloc for merod
+  apt:
+    name: libjemalloc2
+    state: present
+
 # Ensure tdx_guest module for RTMR3 extend (TDX Confidential VMs)
 - name: Install linux-modules-extra for tdx_guest (RTMR3 extend)
   apt:
@@ -291,6 +297,8 @@
         # Apps' records are read from the data disk through a cache of a quarter of the
         # memory. A store once opened so is refused by a merod before 1.0.0-rc.50.
         Environment=MEROD_RECORDS_ON_DISK=true
+        # glibc's allocator keeps much of what merod's block cache frees; jemalloc gives it back.
+        Environment=LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
         ExecStart=/usr/local/bin/merod --home /mnt/data/merod --node default run
         Restart=always
         # The open-files limit merod starts with.

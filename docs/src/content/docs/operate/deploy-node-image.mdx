@@ -480,7 +480,8 @@ script (`ansible/roles/merotee/templates/calimero-init.sh.j2`) runs, in order:
    `merod --home /mnt/data/merod --node default run` with
    `MEROD_LISTEN=127.0.0.1:2528`, `MEROD_RECORDS_ON_DISK=true` (apps' records are
    read from the data disk through a cache of a quarter of the memory; a store
-   once opened so is refused by a merod before 1.0.0-rc.50) and an open-files
+   once opened so is refused by a merod before 1.0.0-rc.50), the jemalloc memory
+   allocator in place of glibc's (`LD_PRELOAD`, for merod alone) and an open-files
    limit of 524,288 (`LimitNOFILE`); merod fetches its storage key from mero-kms
    before it opens its store.
 

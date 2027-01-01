@@ -42,11 +42,12 @@ role="$(cat "${SRCDIR}/rendered/role")"
 # What each role must ship, and what its init script starts itself, never at
 # boot by itself (R7: observability is off until the init finds an endpoint).
 # The GCE disk-naming rule and helper are what the node finds its data disk
-# by.
+# by; a missing library merod.service preloads would only be ignored.
 case "${role}" in
   node)
     required=(/usr/lib/udev/rules.d/65-gce-disk-naming.rules /usr/lib/udev/google_nvme_id /usr/sbin/nvme
-              /usr/local/bin/merod /usr/local/bin/meroctl /usr/local/lib/calimero/init.sh)
+              /usr/local/bin/merod /usr/local/bin/meroctl /usr/local/lib/calimero/init.sh
+              /usr/lib/x86_64-linux-gnu/libjemalloc.so.2)
     not_at_boot=(merod.service traefik.service node_exporter.service vmagent.service vector.service) ;;
   kms)
     required=(/usr/local/bin/mero-kms /usr/local/lib/mero-kms/init.sh /etc/mero-kms/kms.env /etc/mero-kms/image-profile)
