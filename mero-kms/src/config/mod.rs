@@ -31,9 +31,9 @@
 //! | `AGENT_ALLOWED_RTMR3` | `CSV` | *(empty)* | Allowed agent RTMR3 hex values |
 //! | `PEER_ALLOWED_FIRMWARE` | `CSV` | *(empty)* | KMS `mrtd:rtmr0` pairs a joining peer replica may have besides this replica's own. Its RTMR1-3 must still equal this replica's |
 //! | `MERO_KMS_BOOTSTRAP` | `bool` | `false` | Generate the cluster's root instead of joining. Set on exactly one replica, once |
-//! | `MERO_KMS_PEERS` | `CSV` | *(empty)* | Base URLs of replicas to join from. Untrusted: a wrong one only fails a join. Required unless `MERO_KMS_BOOTSTRAP=true` |
+//! | `MERO_KMS_PEERS` | `CSV` | *(empty)* | Base URLs of the other replicas, to join from and to share counters with. An `http` name stands for every address behind it, looked up on each use. Untrusted: the replicas authenticate each other. Required unless `MERO_KMS_BOOTSTRAP=true` |
 //! | `MERO_KMS_JOIN_RETRY_SECS` | `u64` | `10` | Pause between rounds of join attempts (and of counter syncs) |
-//! | `MERO_KMS_REPLICAS` | `usize` | `1` | Replicas in the cluster; a rollback counter needs a majority of them. Bake it into `kms.env`. More than 1 needs `MERO_KMS_PEERS` (the other replicas) on every replica |
+//! | `MERO_KMS_REPLICAS` | `usize` | `1` | Replicas in the cluster; a rollback counter needs a majority of them. `kms-init` sets it from `kms-replicas` metadata. More than 1 needs `MERO_KMS_PEERS` (the other replicas) on every replica |
 
 pub mod env;
 
@@ -92,13 +92,13 @@ pub struct Config {
     pub require_sealed_key_release: bool,
     /// Generate the cluster's root instead of joining.
     pub kms_bootstrap: bool,
-    /// Base URLs of replicas to join from.
+    /// Base URLs of the other replicas, or one name holding them all (`peers`).
     pub cluster_peers: Vec<String>,
     /// Pause between rounds of join attempts, in seconds.
     pub join_retry_secs: u64,
     /// How many replicas the cluster runs (`MERO_KMS_REPLICAS`, default 1):
     /// a rollback counter is acknowledged once a majority of them hold it.
-    /// Baked into `kms.env`, so measured: metadata cannot shrink the majority.
+    /// From instance metadata, so whoever runs the VMs chooses it.
     pub replicas: usize,
 }
 

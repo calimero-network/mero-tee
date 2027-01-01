@@ -6,6 +6,7 @@
 # read is validated:
 #   kms-bootstrap        "true" on the one replica that generates a new cluster root.
 #   kms-peers            Comma-separated base URLs of replicas to join from.
+#   kms-replicas         Replicas in the cluster, 1 to 15. Required with kms-peers.
 #   logs-endpoint        Optional. VictoriaLogs ingest URL vector ships the journal to.
 #   metrics-endpoint     Optional. Remote-write URL vmagent ships host metrics to.
 #   observability-token  Optional. Bearer token both present to those endpoints.
@@ -103,13 +104,24 @@ if [[ "$bootstrap" != "true" && -z "$peers" ]]; then
   fatal "set kms-bootstrap=true on the first replica, or kms-peers on the others"
 fi
 
+replicas="$(get_meta kms-replicas | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+if [[ -z "$replicas" ]]; then
+  [[ -z "$peers" ]] || fatal "kms-replicas is required when kms-peers is set"
+  replicas="1"
+fi
+[[ "$replicas" =~ ^[0-9]{1,2}$ ]] || fatal "kms-replicas must be an integer from 1 to 15, got '$replicas'"
+replicas=$((10#$replicas))
+(( replicas >= 1 && replicas <= 15 )) || fatal "kms-replicas must be an integer from 1 to 15, got '$replicas'"
+(( replicas == 1 )) || [[ -n "$peers" ]] || fatal "kms-replicas=$replicas needs kms-peers naming the other replicas"
+
 mkdir -p "$RUN_DIR"
 chmod 0755 "$RUN_DIR"
 {
   echo "MERO_KMS_BOOTSTRAP=${bootstrap}"
   echo "MERO_KMS_PEERS=${peers}"
+  echo "MERO_KMS_REPLICAS=${replicas}"
 } > "${RUN_DIR}/cluster.env"
-log "Cluster: bootstrap=${bootstrap} peers=${peers:-none}"
+log "Cluster: bootstrap=${bootstrap} peers=${peers:-none} replicas=${replicas}"
 
 # --- Observability ----------------------------------------------------------
 # Off unless an endpoint is set, as on a node. configure_vector.sh and

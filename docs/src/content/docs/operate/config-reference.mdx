@@ -135,7 +135,8 @@ replicas; quotes come from configfs-tsm.
 | Variable | Type / Default | Meaning |
 | --- | --- | --- |
 | `MERO_KMS_BOOTSTRAP` | bool — `false` | Generate the cluster's root instead of joining. Set on exactly one replica, once, when the cluster is created. From `kms-bootstrap` metadata. |
-| `MERO_KMS_PEERS` | CSV — *(empty)* | Base URLs of replicas to join from (`http://10.0.0.5:8080`). Untrusted: a wrong address only fails a join. A replica without `MERO_KMS_BOOTSTRAP` needs at least one. From `kms-peers` metadata. |
+| `MERO_KMS_PEERS` | CSV — *(empty)* | Base URLs of the other replicas, to join from and to share rollback counters with. An `http` name stands for every address behind it, looked up on each use, so one name holding every ready replica stays right as replicas are replaced. Untrusted: replicas authenticate each other. A replica without `MERO_KMS_BOOTSTRAP` needs at least one. From `kms-peers` metadata. |
+| `MERO_KMS_REPLICAS` | usize — `1` | Replicas in the cluster, 1 to 15; a rollback counter is acknowledged once a majority hold it. More than 1 needs `MERO_KMS_PEERS`. From `kms-replicas` metadata. |
 | `MERO_KMS_JOIN_RETRY_SECS` | u64 — `10` | Pause between rounds of join attempts. |
 | `PEER_ALLOWED_FIRMWARE` | CSV — *(empty)* | KMS `mrtd:rtmr0` pairs (same format as `ALLOWED_FIRMWARE`) a joining replica may have besides this replica's own. Baked into the image. |
 
@@ -143,7 +144,7 @@ A replica refuses to start in a debug TD, or when RTMR3 was never extended. It
 answers `/get-key` with `503 policy_not_ready` until it holds the root, and
 `/health` reports `clusterRootReady`. It gives the root only to a replica whose
 quote carries exactly its own MRTD and RTMR0–3 (or its own RTMR1–3 with an
-`(MRTD, RTMR0)` pair in `PEER_ALLOWED_FIRMWARE`), is not a debug TD, and has a TCB
+`(MRTD, RTMR0)` pair in `PEER_ALLOWED_FIRMWARE`) and its own replica count, is not a debug TD, and has a TCB
 status in `ALLOWED_TCB_STATUSES` (`POST /cluster/nonce`, then
 `POST /cluster/join`; both sides attest). A join nonce is stateless: random
 bytes, an expiry and an HMAC tag under a key the replica generates at startup, so
@@ -172,7 +173,8 @@ read is validated.
 | Key | Meaning |
 | --- | --- |
 | `kms-bootstrap` | `true` on exactly one replica, the first of a new cluster, which generates the root. Anything other than `true`, `false` or empty stops the boot. Clear it (`false`) once the cluster has formed. |
-| `kms-peers` | Comma-separated base URLs (`http[s]://host[:port]`) of replicas to join from. Required unless `kms-bootstrap=true`. |
+| `kms-peers` | Comma-separated base URLs (`http[s]://host[:port]`) of the other replicas; best one `http` name holding every ready replica. Required unless `kms-bootstrap=true` with one replica. |
+| `kms-replicas` | Integer 1 to 15, the number of replicas in the cluster, the same on every replica: a joiner with another count is refused the root. Required whenever `kms-peers` is set; a lone bootstrap replica without it runs as 1. |
 | `logs-endpoint` | Optional. VictoriaLogs ingest URL, `https://` except on a `debug` or `debug-read-only` image. vector ships the journal of `mero-kms-init`, `mero-kms`, `vector` and `vmagent` there, labelled `instance_name="mero-kms"`. |
 | `metrics-endpoint` | Optional. Remote-write URL, `https://` except on a `debug` or `debug-read-only` image. vmagent ships node_exporter host metrics there, labelled `instance_type="mero-kms"` and `instance_profile`. Both listen on loopback only. |
 | `observability-token` | Optional. Bearer token both shippers present. Read at boot only: rotating it means replacing the replicas, one at a time. |

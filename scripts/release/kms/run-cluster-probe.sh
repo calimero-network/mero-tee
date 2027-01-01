@@ -5,7 +5,8 @@ set -euo pipefail
 # prove it works (docs/design/gcp-tdx-kms.md): the first replica generates the
 # root, the second joins it through the attested join protocol, and both must
 # then report the same transport key -- which derives from the root, so equal
-# keys mean one root. Each replica's quote is verified by Intel Trust Authority
+# keys mean one root -- and read the rollback counters from a majority, which of
+# two replicas is both. Each replica's quote is verified by Intel Trust Authority
 # and its measurements are extracted; the two must measure identically.
 #
 # Shared by node-image-mkosi.yaml with role=kms (dispatch-only, throwaway image)
@@ -58,12 +59,19 @@ source "${repo_root}/scripts/ci/gcp_create_instance.sh"
 # shellcheck source=scripts/ci/probes/log_auth_metadata.sh
 source "${repo_root}/scripts/ci/probes/log_auth_metadata.sh"
 # Before anything exists, so a half-set check fails without touching GCP.
-bootstrap_metadata="kms-bootstrap=true$(log_auth_metadata)"
+log_metadata="$(log_auth_metadata)"
 mkdir -p "${OUT_DIR}"
 
 tag="${PROBE_NAME}"
 firewall="${PROBE_NAME}"
 first="${PROBE_NAME}-a"
+# The bootstrap replica starts first, so it is told every joiner's internal DNS name.
+joiner_peers=()
+for attempt in $(seq 1 "${MAX_JOINER_ATTEMPTS}"); do
+  joiner_peers+=("http://${PROBE_NAME}-b${attempt}.${VM_ZONE}.c.${VM_PROJECT}.internal:${KMS_PORT}")
+done
+# gcloud's own list separator is the comma kms-peers holds.
+bootstrap_metadata="^;^kms-bootstrap=true;kms-replicas=2;kms-peers=$(IFS=,; echo "${joiner_peers[*]}")${log_metadata//,/;}"
 created_vms=()
 firewall_created="false"
 
@@ -192,14 +200,16 @@ wait_for_health() {
   done
 }
 
-wait_for_root() {
-  local label="$1"
-  local ip="$2"
+# Wait until `label`'s replica reports `field` true on /health.
+wait_for() {
+  local field="$1"
+  local label="$2"
+  local ip="$3"
   local deadline=$(( $(date +%s) + WAIT_TIMEOUT_MINUTES * 60 ))
   until curl -fsS --max-time 5 "http://${ip}:${KMS_PORT}/health" | tee "${OUT_DIR}/${label}-health.json" \
-    | jq -e '.clusterRootReady == true' >/dev/null; do
+    | jq -e --arg field "${field}" '.[$field] == true' >/dev/null; do
     if (( $(date +%s) >= deadline )); then
-      echo "::error::${label} replica never held the root"
+      echo "::error::${label} replica never reported ${field}"
       cat "${OUT_DIR}/${label}-health.json" 2>/dev/null || true
       if [[ "${label}" == "joiner" ]]; then
         explain_failed_join || true
@@ -208,7 +218,7 @@ wait_for_root() {
     fi
     sleep 10
   done
-  echo "${label} replica holds the root: $(cat "${OUT_DIR}/${label}-health.json")"
+  echo "${label} replica reports ${field}: $(cat "${OUT_DIR}/${label}-health.json")"
 }
 
 delete_vm() {
@@ -225,7 +235,7 @@ delete_vm() {
 start_replica "${first}" "${bootstrap_metadata}"
 first_ip="$(vm_ip "${first}" 'accessConfigs[0].natIP')"
 first_internal="$(vm_ip "${first}" 'networkIP')"
-wait_for_root bootstrap "${first_ip}"
+wait_for clusterRootReady bootstrap "${first_ip}"
 measure bootstrap "${first_ip}" false
 
 # A replica answering proves it booted, not WHICH root: require the verity root
@@ -250,7 +260,7 @@ second=""
 second_ip=""
 for attempt in $(seq 1 "${MAX_JOINER_ATTEMPTS}"); do
   candidate="${PROBE_NAME}-b${attempt}"
-  start_replica "${candidate}" "kms-peers=http://${first_internal}:${KMS_PORT}"
+  start_replica "${candidate}" "kms-peers=http://${first_internal}:${KMS_PORT},kms-replicas=2"
   candidate_ip="$(vm_ip "${candidate}" 'accessConfigs[0].natIP')"
   wait_for_health "${candidate_ip}"
   measure joiner "${candidate_ip}" false
@@ -267,7 +277,9 @@ if [[ -z "${second}" ]]; then
   echo "::error::no joiner in ${MAX_JOINER_ATTEMPTS} VMs measured like the bootstrap"
   exit 1
 fi
-wait_for_root joiner "${second_ip}"
+wait_for clusterRootReady joiner "${second_ip}"
+# Not the bootstrap: it looked the joiner up before it existed and may have the miss cached.
+wait_for countersReadable joiner "${second_ip}"
 
 measure bootstrap "${first_ip}" true
 measure joiner "${second_ip}" true

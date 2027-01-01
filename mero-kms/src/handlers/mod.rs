@@ -16,6 +16,8 @@ use std::sync::Arc;
 use crate::backend::TdxBackend;
 use crate::cluster::{self, JoinNonces};
 use crate::counters::{Counters, Signed};
+#[cfg(test)]
+use crate::peers::Peers;
 use crate::stateless_challenge::SpentChallenges;
 use crate::Config;
 
@@ -42,7 +44,8 @@ pub struct AppState {
 /// counter there is (a bootstrapping replica, or a test's).
 #[cfg(test)]
 pub(crate) fn create_router(config: Config, backend: Arc<TdxBackend>) -> Router {
-    let counters = Arc::new(Counters::new(config.replicas, config.cluster_peers.clone()));
+    let peers = Peers::new(config.cluster_peers.clone());
+    let counters = Arc::new(Counters::new(config.replicas, peers));
     if backend.has_root() {
         counters.bootstrap();
     }
@@ -102,6 +105,7 @@ async fn counters_merge_handler(
 
 /// Health check endpoint. Also reports whether this replica holds its
 /// cluster's root yet, so a deployer can tell when a new replica has joined,
+/// whether it can read the counters (`countersReadable`: a majority answered it),
 /// and, once a join has failed, why: `lastJoinError` on the joiner,
 /// `lastJoinRefusal` on the replica that refused it.
 async fn health_handler(State(state): State<AppState>) -> impl IntoResponse {
@@ -110,6 +114,7 @@ async fn health_handler(State(state): State<AppState>) -> impl IntoResponse {
         "service": "mero-kms",
         "clusterRootReady": state.backend.has_root(),
         "countersReady": state.counters.is_ready(),
+        "countersReadable": state.counters.is_readable(),
     });
     if let Some(error) = state.backend.last_join_error() {
         health["lastJoinError"] = serde_json::Value::String(error);

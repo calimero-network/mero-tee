@@ -1,7 +1,7 @@
 //! The rollback counters through the HTTP layer: one replica, and three over
 //! real sockets.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -10,8 +10,11 @@ use libp2p_identity::Keypair;
 use tower::util::ServiceExt;
 
 use crate::backend::{test_tdx_backend, Root, TdxBackend, KEY_LEN};
-use crate::counters::{session_key_info, Counters};
+use crate::counters::{
+    session_key_info, ClusterCounters, Counters, Entry, MAX_COUNTER_NODES_PER_CLUSTER,
+};
 use crate::handlers::{create_router, create_router_with};
+use crate::peers::Peers;
 use crate::test_util::read_json_body;
 use crate::Config;
 
@@ -253,7 +256,10 @@ async fn a_reset_raises_the_epoch_and_sets_the_mark() {
 #[tokio::test]
 async fn a_replica_that_has_not_synced_refuses_counter_requests() {
     let tdx = backend(7);
-    let counters = Arc::new(Counters::new(3, vec!["http://127.0.0.1:9".to_owned()]));
+    let counters = Arc::new(Counters::new(
+        3,
+        Peers::new(vec!["http://127.0.0.1:9".to_owned()]),
+    ));
     let app = create_router_with(Config::default(), Arc::clone(&tdx), counters);
     let session = Session::new(&tdx, &peer_id());
     assert_eq!(
@@ -291,13 +297,18 @@ fn serve(
     tdx: Arc<TdxBackend>,
     peers: Vec<String>,
 ) -> Served {
-    let config = Config {
-        replicas: 3,
-        cluster_peers: peers.clone(),
-        ..Config::default()
-    };
-    let counters = Arc::new(Counters::new(3, peers));
-    let app = create_router_with(config, Arc::clone(&tdx), Arc::clone(&counters));
+    serve_one_of(3, listener, url, tdx, Peers::new(peers))
+}
+
+fn serve_one_of(
+    replicas: usize,
+    listener: tokio::net::TcpListener,
+    url: String,
+    tdx: Arc<TdxBackend>,
+    peers: Peers,
+) -> Served {
+    let counters = Arc::new(Counters::new(replicas, peers));
+    let app = create_router_with(Config::default(), Arc::clone(&tdx), Arc::clone(&counters));
     let served = app.clone();
     let task = tokio::spawn(async move {
         let _ = axum::serve(listener, served).await;
@@ -383,6 +394,173 @@ async fn counters_need_a_majority_and_survive_a_replaced_replica() {
         ))
     );
     d.task.abort();
+}
+
+/// A cluster brought up as a deployer does it, over one name that every replica
+/// is given and that holds the replicas ready so far.
+struct Named {
+    replicas: usize,
+    name: Arc<Mutex<Vec<String>>>,
+    served: Vec<Served>,
+}
+
+impl Named {
+    async fn form(replicas: usize) -> Self {
+        let mut cluster = Self {
+            replicas,
+            name: Arc::default(),
+            served: Vec::new(),
+        };
+        cluster.start().await.counters.bootstrap();
+        for _ in 1..replicas {
+            cluster.join().await;
+        }
+        cluster
+    }
+
+    async fn start(&mut self) -> &Served {
+        let (listener, url) = listeners(1).await.remove(0);
+        self.name.lock().unwrap().push(url.clone());
+        let peers = Peers::live(Arc::clone(&self.name));
+        self.served.push(serve_one_of(
+            self.replicas,
+            listener,
+            url,
+            backend(7),
+            peers,
+        ));
+        self.served.last().unwrap()
+    }
+
+    async fn join(&mut self) {
+        let joiner = self.start().await;
+        assert!(joiner.counters.sync_once(&joiner.tdx).await.unwrap());
+    }
+
+    async fn lose(&mut self, index: usize) {
+        let lost = self.served.remove(index);
+        self.name.lock().unwrap().retain(|url| *url != lost.url);
+        lost.task.abort();
+        let _ = lost.task.await;
+    }
+
+    async fn all_read(&self) -> bool {
+        for replica in &self.served {
+            if !replica.counters.check_read(&replica.tdx).await {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[tokio::test]
+async fn every_replica_reads_the_counters_however_early_it_joined() {
+    for replicas in [1, 3, 5] {
+        let cluster = Named::form(replicas).await;
+        assert!(cluster.all_read().await, "{replicas} replicas");
+    }
+}
+
+/// Every first replica is replaced in turn, so in the end none holds the
+/// addresses the cluster started with.
+#[tokio::test]
+async fn a_cluster_outlives_every_replica_it_started_with() {
+    for replicas in [3, 5] {
+        let mut cluster = Named::form(replicas).await;
+        assert!(cluster.all_read().await);
+        let session = Session::new(&cluster.served[0].tdx, &peer_id());
+        let first = cluster.served[0].app.clone();
+        assert_eq!(
+            session.send(&first, "/rollback/raise", 0, 5).await,
+            Ok((0, 0, 5))
+        );
+        for _ in 0..replicas {
+            cluster.lose(0).await;
+            assert!(cluster.all_read().await, "a majority is left");
+            cluster.join().await;
+        }
+        assert!(cluster.all_read().await);
+        for replica in &cluster.served {
+            assert_eq!(
+                session.send(&replica.app, "/rollback/raise", 0, 1).await,
+                Ok((0, 0, 5)),
+                "the write outlived the replicas that took it"
+            );
+        }
+    }
+}
+
+/// Successors sync before the others can reach them. Once behind the name they
+/// catch up, so the replicas they stand in for can all go at once.
+#[tokio::test]
+async fn successors_catch_up_on_writes_made_before_they_were_reachable() {
+    for replicas in [3, 5] {
+        let mut cluster = Named::form(replicas).await;
+        assert!(cluster.all_read().await);
+        let before = cluster.name.lock().unwrap().clone();
+        for _ in 0..replicas {
+            cluster.join().await;
+        }
+        let after = std::mem::replace(&mut *cluster.name.lock().unwrap(), before);
+        let session = Session::new(&cluster.served[0].tdx, &peer_id());
+        let first = cluster.served[0].app.clone();
+        assert_eq!(
+            session.send(&first, "/rollback/raise", 0, 5).await,
+            Ok((0, 0, 5))
+        );
+
+        *cluster.name.lock().unwrap() = after;
+        assert!(cluster.all_read().await);
+        for _ in 0..replicas {
+            cluster.lose(0).await;
+        }
+        for successor in &cluster.served {
+            assert_eq!(
+                session.send(&successor.app, "/rollback/raise", 0, 1).await,
+                Ok((0, 0, 5))
+            );
+        }
+    }
+}
+
+/// Two nodes that raise at once through different replicas can take a full
+/// cluster past its limit in the replicas' combined view.
+#[tokio::test]
+async fn a_cluster_past_its_limit_leaves_the_counters_readable() {
+    let cluster = Named::form(3).await;
+    assert!(cluster.all_read().await);
+    let full = MAX_COUNTER_NODES_PER_CLUSTER as u64;
+    for (replica, first) in cluster.served.iter().zip([0, 1]) {
+        let nodes = (first..first + full).map(|node| (node, Entry::default()));
+        replica.counters.hold(
+            "full",
+            ClusterCounters {
+                epoch: 0,
+                nodes: nodes.collect(),
+            },
+        );
+    }
+    assert!(cluster.all_read().await);
+}
+
+#[tokio::test]
+async fn health_says_when_the_counters_can_no_longer_be_read() {
+    let mut cluster = Named::form(3).await;
+    let readable = |app: Router| async move {
+        let request = Request::builder().uri("/health").body(Body::empty());
+        let response = app.oneshot(request.unwrap()).await.unwrap();
+        read_json_body(response).await["countersReadable"].clone()
+    };
+    let last = cluster.served[2].app.clone();
+    assert_eq!(readable(last.clone()).await, false, "not checked yet");
+    assert!(cluster.all_read().await);
+    assert_eq!(readable(last.clone()).await, true);
+
+    cluster.lose(0).await;
+    cluster.lose(0).await;
+    assert!(!cluster.all_read().await);
+    assert_eq!(readable(last).await, false);
 }
 
 /// Replicas of another cluster (another root) answer under another key: they

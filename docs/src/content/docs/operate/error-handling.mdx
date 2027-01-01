@@ -33,7 +33,7 @@ human-readable string and may be absent.
 | --- | --- | --- | --- |
 | `400` | `invalid_request` | Base64 decode failed on a request field. | Fix the client payload encoding. |
 | `400` | `invalid_peer_id` | `peerId` empty, over 128 chars, or non-base58btc. | Send a valid libp2p base58 peer ID. |
-| `400` | `invalid_attestation_request` | `/attest` `nonceB64`/`bindingB64` malformed or not exactly 32 bytes. | Send a base64-encoded 32-byte nonce/binding. |
+| `400` | `invalid_attestation_request` | `/attest` `nonceB64`/`bindingB64` malformed or not exactly 32 bytes, or a `/cluster/join` with another replica count than the cluster's. | Send a base64-encoded 32-byte nonce/binding; for a join, start the VM with the cluster's own `kms-replicas`. |
 | `400` | `invalid_peer_public_key` | `peerPublicKeyB64` not valid base64 or not a decodable libp2p protobuf key. | Send the correct protobuf-encoded public key. |
 | `401` | `invalid_challenge` | Challenge ID malformed, not found, already redeemed, expired, MAC'd under another cluster's root, or its peer ID does not match the caller. | Request a fresh challenge and retry within the TTL. |
 | `401` | `invalid_signature` | Signature failed verification against the peer's public key. | Re-sign the canonical `challengeId + nonce + quoteHash + peerId` payload with the node key. |
